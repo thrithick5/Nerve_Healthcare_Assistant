@@ -1,9 +1,22 @@
+from __future__ import annotations
+
 import logging
 
 from openai import OpenAI
 from app.core.config import Settings
 from app.services.retrieval_service import RetrievalService
 from app.services.conversation_service import ConversationService
+from app.services.mistral_resilience import (
+    DEFAULT_CHAT_MODEL,
+    OPENROUTER_BASE_URL,
+    OPENROUTER_DEFAULT_HEADERS,
+    call_with_retry,
+    is_auth_error,
+    is_retryable_mistral_error,
+    is_tier_error,
+    resolve_chat_model,
+    user_facing_message,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +66,11 @@ HEALTHCARE FACILITY RECOMMENDATIONS:
 - For life-threatening emergencies, provide emergency helpline numbers (112 / 108 / 911) BEFORE any facility recommendations"""
 
 
+DEFAULT_FREE_FALLBACK_MODELS = (
+    DEFAULT_CHAT_MODEL,
+)
+
+
 class LLMService:
     def __init__(
         self,
@@ -63,15 +81,82 @@ class LLMService:
         self.settings = settings
         self.retrieval_service = retrieval_service
         self.conversation_service = conversation_service
+        api_key = (settings.MISTRAL_API_KEY or "").strip()
         # OpenRouter exposes an OpenAI-compatible API.
-        # MISTRAL_API_KEY is used as the OpenRouter API key.
-        # MISTRAL_MODEL is used as the OpenRouter chat model id.
-        # MISTRAL_EMBEDDING_MODEL is used as the OpenRouter embedding model id.
-        self.client = OpenAI(
-            api_key=settings.MISTRAL_API_KEY,
-            base_url="https://openrouter.ai/api/v1",
+        # MISTRAL_API_KEY holds the OpenRouter API key.
+        # Avoid crashing dependency injection if the API key is not configured yet.
+        self.client = (
+            OpenAI(
+                api_key=api_key,
+                base_url=OPENROUTER_BASE_URL,
+                timeout=60.0,
+                default_headers=OPENROUTER_DEFAULT_HEADERS,
+            )
+            if api_key
+            else None
         )
         self.system_prompt = SYSTEM_PROMPT
+
+    def _model_candidates(self) -> list[str]:
+        primary = resolve_chat_model(self.settings)
+        candidates = [primary]
+        for fallback in DEFAULT_FREE_FALLBACK_MODELS:
+            if fallback not in candidates:
+                candidates.append(fallback)
+        return candidates
+
+    def complete_chat(self, messages: list[dict]) -> str:
+        """Execute a chat completion against OpenRouter with retries and model fallback.
+
+        Returns the cleaned assistant reply text, or raises the last underlying
+        SDK/network error (which callers can map via mistral_resilience helpers).
+        """
+        if self.client is None:
+            raise RuntimeError("OpenRouter API key is not configured.")
+
+        last_err: Exception | None = None
+        response = None
+        for model_name in self._model_candidates():
+            try:
+                response = call_with_retry(
+                    lambda m=model_name: self.client.chat.completions.create(
+                        model=m,
+                        messages=messages,
+                        max_tokens=self.settings.CHAT_MAX_TOKENS,
+                        temperature=self.settings.TEMPERATURE,
+                    ),
+                    what=f"openrouter chat ({model_name})",
+                )
+                break
+            except Exception as e:  # noqa: BLE001 - must classify any SDK error
+                last_err = e
+                logger.error("openrouter chat (%s) failed: %s", model_name, e)
+                if is_auth_error(e):
+                    break  # bad API key won't succeed on any other model
+                if is_tier_error(e) or is_retryable_mistral_error(e):
+                    # On OpenRouter, model unavailability (400/402/403/404) and
+                    # upstream provider rate limits (429/503) are often per-model,
+                    # so falling through to the next candidate (e.g. openrouter/free)
+                    # can recover cleanly.
+                    continue
+                break
+
+        if response is None:
+            if last_err is not None:
+                raise last_err
+            raise RuntimeError("AI service unavailable.")
+
+        choices = getattr(response, "choices", None) or []
+        if not choices:
+            raise RuntimeError("AI service returned an empty response.")
+
+        content = getattr(choices[0].message, "content", None) or ""
+        reply = content.strip()
+        if not reply:
+            raise RuntimeError("AI service returned an empty response.")
+
+        # Clean inline double-pipes separating table rows
+        return reply.replace("||", "|\n|")
 
     def generate_reply(self, message: str, conversation_id: str) -> tuple[str, str, list[dict]]:
         conv = self.conversation_service.add_message(conversation_id, "user", message)
@@ -88,53 +173,10 @@ class LLMService:
         messages = [{"role": "system", "content": system_prompt}]
         messages.extend(history)
 
-        # Primary model from settings, with free-tier fallback chain.
-        # mistral-large requires a paid tier (403 tier_not_allowed, code 1910).
-        # mistral-small-latest works on free/trial keys.
-        # Transient 429s (rate limit / out of capacity) are retried with
-        # backoff inside call_with_retry; quota is account-wide so an
-        # exhausted retry budget breaks out instead of trying more models.
-        from app.services.mistral_resilience import (
-            call_with_retry,
-            is_retryable_mistral_error,
-            is_tier_error,
-            user_facing_message,
-        )
+        try:
+            reply = self.complete_chat(messages)
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError(user_facing_message(e)) from e
 
-        model_candidates = [self.settings.MISTRAL_MODEL]
-        for fallback in ("nvidia/llama-3.1-nemotron-70b-instruct:free", "google/gemma-3-27b-it"):
-            if fallback not in model_candidates:
-                model_candidates.append(fallback)
-
-        last_err: Exception | None = None
-        response = None
-        for model_name in model_candidates:
-            try:
-                response = call_with_retry(
-                    lambda m=model_name: self.client.chat.completions.create(
-                        model=m,
-                        messages=messages,
-                        max_tokens=self.settings.CHAT_MAX_TOKENS,
-                        temperature=self.settings.TEMPERATURE,
-                    ),
-                    what=f"openrouter chat ({model_name})",
-                )
-                break
-            except Exception as e:  # noqa: BLE001 - must classify any SDK error
-                last_err = e
-                logger.error(
-                    "openrouter chat (%s) failed: %s",
-                    model_name,
-                    e,
-                )
-                if is_tier_error(e):
-                    continue  # try next model
-                break  # retried-out transient or fatal: no other model will help
-        if response is None:
-            raise RuntimeError(user_facing_message(last_err) if last_err else "AI service unavailable.")
-
-        reply = response.choices[0].message.content.strip()
-        # Clean inline double-pipes separating table rows
-        reply = reply.replace("||", "|\n|")
         self.conversation_service.add_message(conv.id, "assistant", reply)
         return reply, conv.id, sources

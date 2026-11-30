@@ -28,7 +28,7 @@ interface ChatInterfaceProps {
 type ErrorKind = 'tier' | 'busy' | 'network' | 'generic'
 
 function classifyError(content: string): ErrorKind {
-  if (/tier_not_allowed|not available on the.*plan|MISTRAL_MODEL/i.test(content)) return 'tier'
+  if (/tier_not_allowed|not available on (the|your)|MISTRAL_MODEL|OPENROUTER_MODEL|API key is missing or invalid/i.test(content)) return 'tier'
   if (/rate.?limit|capacity|overloaded|busy right now|30 seconds|status 429|raw_status_code|code.{0,5}(1300|3505)|\b503\b/i.test(content)) return 'busy'
   if (/network error|check your connection|failed to fetch|load failed|waking up/i.test(content)) return 'network'
   return 'generic'
@@ -37,7 +37,7 @@ function classifyError(content: string): ErrorKind {
 function cleanErrorContent(content: string, kind: ErrorKind): string {
   // Never show raw SDK/JSON payloads (e.g. {"object":"error",...}) in the UI.
   if (/"object"\s*:\s*"error"|raw_status_code|tier_not_allowed/i.test(content)) {
-    if (kind === 'tier') return 'The configured AI model is not available on the current plan.'
+    if (kind === 'tier') return 'The configured AI model is not available on your OpenRouter account.'
     if (kind === 'busy') return 'The AI service is busy right now (rate limit / capacity).'
     return 'The AI service returned an error.'
   }
@@ -45,8 +45,8 @@ function cleanErrorContent(content: string, kind: ErrorKind): string {
 }
 
 const ERROR_HINT: Record<ErrorKind, string> = {
-  tier: 'Admin: set MISTRAL_MODEL to mistral-small-latest on Render and redeploy.',
-  busy: 'Quota resets every minute — the retry button unlocks automatically.',
+  tier: 'Admin: check OPENROUTER_API_KEY (or MISTRAL_API_KEY) and set OPENROUTER_MODEL to openrouter/free on Render, then redeploy.',
+  busy: 'Free-tier quota resets every minute — the retry button unlocks automatically.',
   network: 'The free-tier server may be waking up (can take ~50s) or your connection dropped. Hit Retry.',
   generic: 'Please try again.',
 }

@@ -378,51 +378,23 @@ async def chat(
     messages = [{"role": "system", "content": system_prompt}]
     messages.extend(history)
 
-    # Free-tier safe fallback: mistral-large needs paid tier (403 tier_not_allowed).
-    # Transient 429s (rate limit / out of capacity) are retried with backoff;
-    # quota is account-wide so an exhausted retry budget breaks out instead
-    # of pointlessly trying more models. Raw SDK payloads are never leaked
-    # to the client — only short user-facing messages.
+    # Route all chat completions through LLMService.complete_chat so OpenRouter
+    # SDK calls, retries, logging, and free-model fallbacks live in one place.
     from app.services.mistral_resilience import (
-        call_with_retry,
+        is_auth_error,
         is_retryable_mistral_error,
         is_tier_error,
         user_facing_message,
     )
 
-    model_candidates = [settings.MISTRAL_MODEL]
-    for fallback in ("mistral-small-latest", "open-mistral-7b"):
-        if fallback not in model_candidates:
-            model_candidates.append(fallback)
-
-    response = None
-    last_err: Exception | None = None
-    for model_name in model_candidates:
-        try:
-            response = call_with_retry(
-                lambda m=model_name: llm_service.client.chat.complete(
-                    model=m,
-                    messages=messages,
-                    max_tokens=settings.CHAT_MAX_TOKENS,
-                    temperature=settings.TEMPERATURE,
-                ),
-                what=f"mistral chat ({model_name})",
-            )
-            break
-        except Exception as e:  # noqa: BLE001 - must classify any SDK error
-            last_err = e
-            if is_tier_error(e):
-                continue  # try next model
-            break  # retried-out transient or fatal: no other model will help
-    if response is None:
-        if last_err is not None and not is_tier_error(last_err) and not is_retryable_mistral_error(last_err):
-            raise HTTPException(status_code=502, detail=user_facing_message(last_err))
-        raise HTTPException(
-            status_code=503,
-            detail=user_facing_message(last_err) if last_err else "AI service unavailable.",
-        )
-
-    reply = response.choices[0].message.content.strip()
+    try:
+        reply = llm_service.complete_chat(messages)
+    except Exception as e:  # noqa: BLE001 - must classify any SDK error
+        if is_auth_error(e):
+            raise HTTPException(status_code=502, detail=user_facing_message(e))
+        if is_tier_error(e) or is_retryable_mistral_error(e):
+            raise HTTPException(status_code=503, detail=user_facing_message(e))
+        raise HTTPException(status_code=502, detail=user_facing_message(e))
 
     # Detect facility_finder tool call in LLM response
     # The regex is intentionally flexible to handle different LLM whitespace formats

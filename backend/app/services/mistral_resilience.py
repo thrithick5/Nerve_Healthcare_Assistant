@@ -1,16 +1,17 @@
-"""Shared tolerance helpers for transient Mistral API failures.
+"""Shared tolerance helpers for transient LLM / OpenRouter API failures.
 
-Mistral's API regularly returns:
-- 429 ``rate_limited`` (code 1300): per-minute quota exhausted.
-- 429 ``backend_out_of_capacity`` (code 3505): not enough serving capacity.
-- 5xx / timeouts during incidents.
-
-These are transient: a short exponential backoff retry usually succeeds.
-Model-availability problems (403 ``tier_not_allowed``, code 1910) are NOT
-transient and must fall through to a different model instead of being retried.
+OpenRouter and upstream free-tier providers regularly return:
+- 429 rate_limited / upstream rate-limited: per-model or per-minute quota.
+- 5xx / timeouts during upstream provider incidents.
+- 400 / 402 / 403 / 404 when a model ID is invalid, retired, has no endpoints,
+  or requires paid credits — these are NOT transient and must fall through to
+  another model (e.g. ``openrouter/free``).
+- 401 when the API key is missing, invalid, or revoked — fatal, do not retry.
 
 Stdlib only, so this module is importable without third-party dependencies.
 """
+
+from __future__ import annotations
 
 import logging
 import random
@@ -21,8 +22,56 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-# Substrings (checked case-sensitively against str(exc), then lowercased
-# copy) that indicate a transient failure worth retrying.
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_DEFAULT_HEADERS = {
+    "X-Title": "Nerve Healthcare Assistant",
+}
+DEFAULT_CHAT_MODEL = "openrouter/free"
+DEFAULT_EMBEDDING_MODEL = "nvidia/nemotron-3.5-embed-1b:free"
+
+_RETIRED_CHAT_SLUGS = {
+    "nvidia/llama-3.1-nemotron-70b-instruct:free",
+}
+
+
+def resolve_chat_model(settings) -> str:
+    """Return a valid OpenRouter chat model ID (provider/model format).
+
+    Falls back to 'openrouter/free' when settings still hold a legacy bare
+    Mistral name (e.g. 'mistral-small-latest') or a retired free slug.
+    """
+    raw = (getattr(settings, "MISTRAL_MODEL", None) or "").strip()
+    if not raw or "/" not in raw or raw in _RETIRED_CHAT_SLUGS:
+        if raw and raw != DEFAULT_CHAT_MODEL:
+            logger.warning(
+                "Configured chat model '%s' is not an active OpenRouter model id; using '%s'",
+                raw,
+                DEFAULT_CHAT_MODEL,
+            )
+        return DEFAULT_CHAT_MODEL
+    return raw
+
+
+def resolve_embedding_model(settings) -> str:
+    """Return a valid OpenRouter embedding model ID (provider/model format).
+
+    Falls back to 'nvidia/nemotron-3.5-embed-1b:free' when settings still hold
+    a legacy bare name like 'mistral-embed'.
+    """
+    raw = (getattr(settings, "MISTRAL_EMBEDDING_MODEL", None) or "").strip()
+    if not raw or "/" not in raw:
+        if raw and raw != DEFAULT_EMBEDDING_MODEL:
+            logger.warning(
+                "Configured embedding model '%s' is not a valid OpenRouter model id; using '%s'",
+                raw,
+                DEFAULT_EMBEDDING_MODEL,
+            )
+        return DEFAULT_EMBEDDING_MODEL
+    return raw
+
+
+# Substrings (checked against lowercased str(exc)) that indicate a transient
+# failure worth retrying.
 _RETRYABLE_MARKERS = (
     "429",
     "500",
@@ -41,12 +90,13 @@ _RETRYABLE_MARKERS = (
     "temporarily",
     "try again",
     "retry later",
+    "provider returned error",
     "code:1300",
-    "code\":1300",
+    'code":1300',
     "'1300'",
     '"1300"',
     "code:3505",
-    "code\":3505",
+    'code":3505',
     "'3505'",
     '"3505',
     "3505",
@@ -54,27 +104,51 @@ _RETRYABLE_MARKERS = (
 )
 
 
-def is_tier_error(exc: BaseException) -> bool:
-    """True when the requested model is unavailable / not allowed on the plan.
+def is_auth_error(exc: BaseException) -> bool:
+    """True when the API key is missing, invalid, or unauthorized (HTTP 401)."""
+    lowered = str(exc).lower()
+    return (
+        "401" in lowered
+        or "invalid api key" in lowered
+        or "invalid_api_key" in lowered
+        or "no auth credentials" in lowered
+        or "user not found" in lowered
+        or "missing api key" in lowered
+        or "api key is not configured" in lowered
+        or "unauthorized" in lowered
+    )
 
-    Covers both legacy Mistral errors and OpenRouter model-not-available style
-    failures so the caller can fall back to the next model in the list.
+
+def is_tier_error(exc: BaseException) -> bool:
+    """True when the requested model is unavailable, invalid, or requires paid credits.
+
+    Covers both legacy Mistral errors and OpenRouter model-not-available /
+    invalid-model / insufficient-credits failures so the caller can fall back
+    to the next model in the list (such as ``openrouter/free``).
     """
+    if is_auth_error(exc):
+        return False
     msg = str(exc)
     lowered = msg.lower()
     return (
         "tier_not_allowed" in lowered
         or "1910" in msg
+        or "402" in msg
         or "403" in msg
+        or "404" in msg
+        or "insufficient credits" in lowered
+        or "requires more credits" in lowered
+        or "not a valid model id" in lowered
+        or "no endpoints found" in lowered
         or "model_not_found" in lowered
         or "model does not exist" in lowered
-        or "not found" in lowered and "model" in lowered
+        or ("not found" in lowered and "model" in lowered)
     )
 
 
 def is_retryable_mistral_error(exc: BaseException) -> bool:
     """True for transient errors (rate limits, capacity, 5xx, timeouts)."""
-    if is_tier_error(exc):
+    if is_auth_error(exc) or is_tier_error(exc):
         return False
     lowered = str(exc).lower()
     return any(marker in lowered for marker in _RETRYABLE_MARKERS)
@@ -91,12 +165,12 @@ def call_with_retry(
     attempts: int = 3,
     base_delay: float = 1.0,
     cap: float = 8.0,
-    what: str = "mistral request",
+    what: str = "openrouter request",
     sleep: Callable[[float], None] = time.sleep,
 ) -> T:
-    """Call ``fn`` retrying transient Mistral failures with backoff.
+    """Call ``fn`` retrying transient API failures with exponential backoff.
 
-    Tier/plan errors and non-transient errors are re-raised immediately
+    Auth, tier/model, and non-transient errors are re-raised immediately
     without sleeping. After ``attempts`` failed tries the last error is raised.
     """
     last_err: BaseException | None = None
@@ -105,7 +179,12 @@ def call_with_retry(
             return fn()
         except Exception as exc:  # noqa: BLE001 - must classify any SDK error
             last_err = exc
-            if is_tier_error(exc) or attempt >= attempts or not is_retryable_mistral_error(exc):
+            if (
+                is_auth_error(exc)
+                or is_tier_error(exc)
+                or attempt >= attempts
+                or not is_retryable_mistral_error(exc)
+            ):
                 raise
             delay = backoff_delay(attempt, base_delay, cap)
             logger.warning(
@@ -123,11 +202,16 @@ def call_with_retry(
 
 def user_facing_message(exc: BaseException) -> str:
     """Short, non-technical message safe to show in the chat UI."""
+    if is_auth_error(exc):
+        return (
+            "The AI service API key is missing or invalid. "
+            "Please set a valid OpenRouter API key in MISTRAL_API_KEY "
+            "on Render and redeploy."
+        )
     if is_tier_error(exc):
         return (
-            "The configured AI model is not available. "
-            "Please set MISTRAL_MODEL to a model your OpenRouter key can use "
-            "and redeploy."
+            "The configured AI model is not available on your OpenRouter account. "
+            "Please set MISTRAL_MODEL to openrouter/free on Render and redeploy."
         )
     if is_retryable_mistral_error(exc):
         return (
@@ -137,6 +221,6 @@ def user_facing_message(exc: BaseException) -> str:
     return (
         "The AI service returned an unexpected error. "
         "Please try again in a moment. If it keeps failing, check that "
-        "MISTRAL_API_KEY is a valid OpenRouter key with access to the model "
-        "set in MISTRAL_MODEL."
+        "MISTRAL_API_KEY is a valid OpenRouter key and MISTRAL_MODEL is set "
+        "to openrouter/free."
     )

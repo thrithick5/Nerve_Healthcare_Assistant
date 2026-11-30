@@ -41,18 +41,19 @@ class RetrievalService:
         k = top_k or self.settings.TOP_K_RETRIEVAL
         try:
             query_embedding = self.embedding_service.embed(query_text)
+            results = self.collection.query(
+                query_embeddings=[query_embedding],
+                n_results=k * 2
+            )
         except Exception as exc:  # noqa: BLE001 - RAG is best-effort
-            # Embeddings (429 capacity / rate limit / outage) must never fail
-            # the whole chat request: answer from the LLM without RAG context.
+            # Embedding errors (429 / outage / missing key) or Chroma dimension
+            # mismatches after switching embedding models must never fail the
+            # whole chat request: answer from the LLM without RAG context.
             import logging
             logging.getLogger(__name__).warning(
-                "RAG retrieval skipped, embeddings unavailable: %s", exc
+                "RAG retrieval skipped, embeddings/vector query unavailable: %s", exc
             )
             return []
-        results = self.collection.query(
-            query_embeddings=[query_embedding],
-            n_results=k * 2
-        )
         sources = []
         if results["documents"] and results["documents"][0]:
             for i, doc in enumerate(results["documents"][0]):
