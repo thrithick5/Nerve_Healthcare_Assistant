@@ -390,15 +390,25 @@ DOCTOR_STOP_WORDS = {
     "dermatologist", "gastroenterologist", "pulmonologist", "urologist",
     "gynecologist", "gynaecologist", "obstetrician", "oncologist",
     "ophthalmologist", "psychiatrist", "dentist", "pathologist", "radiologist",
-    "electrophysiologist", "traumatologist", "interventional", "chief",
+    "electrophysiologist", "traumatologist", "interventional", "chief", "hod",
+    "head", "senior", "junior", "associate", "visiting", "resident", "fellow",
     "medical", "memorial", "healthcare", "health", "sciences", "institute",
     "department", "center", "centre", "foundation", "nursing", "mbbs", "md",
-    "ms", "dm", "dnb", "mch", "frcs", "facc", "fscai", "mnams", "fccp",
-    "fesc", "ficc", "fijr", "is", "are", "was", "at", "in", "of", "for",
-    "with", "and", "or", "the", "a", "an", "to", "from", "by", "on", "who",
-    "has", "have", "had", "here", "more", "about", "find", "get", "know",
+    "ms", "dm", "dnb", "mch", "frcs", "mrcp", "facc", "fscai", "mnams", "fccp",
+    "fesc", "ficc", "fijr", "bds", "mds", "phd", "bams", "bhms", "bpt", "mpt",
+    "srh", "kmch", "psg", "kg", "opd", "icu", "ent",
+    "is", "are", "was", "at", "in", "of", "for", "with", "and", "or", "the",
+    "a", "an", "to", "from", "by", "on", "who", "has", "have", "had", "here",
+    "more", "about", "find", "get", "know", "coimbatore", "namakkal",
     "chennai", "bangalore", "bengaluru", "hyderabad", "mumbai", "delhi",
-    "kolkata", "pune", "india", "tamil", "nadu", "karnataka",
+    "kolkata", "pune", "madurai", "trichy", "salem", "erode", "india",
+    "tamil", "nadu", "karnataka",
+}
+
+DEGREE_AND_TITLE_ACRONYMS = {
+    "MBBS", "MD", "MS", "DM", "DNB", "MCH", "FRCS", "MRCP", "FACC", "FSCAI",
+    "MNAMS", "FCCP", "FESC", "FICC", "FIJR", "BDS", "MDS", "PHD", "BAMS",
+    "BHMS", "BPT", "MPT", "HOD", "OPD", "ICU", "ENT", "SRH", "KMCH", "PSG",
 }
 
 DOCTOR_FACILITY_SUFFIX_RE = re.compile(
@@ -414,19 +424,102 @@ DOCTOR_BLACKLIST = {
     "apollo", "kauvery", "miot", "sims", "manipal", "max", "medanta",
     "narayana", "stanley", "royapettah", "kilpauk", "egmore", "google",
     "practo", "lybrate", "vaidam", "hexahealth", "credihealth", "justdial",
-    "medicine", "health", "care",
+    "medicine", "health", "care", "ramakrishna", "sri ramakrishna",
 }
 
 DOCTOR_NAME_RE = re.compile(
-    r"\bDr\.?\s+(?:[A-Z]\.?\s+){0,2}[A-Z][a-zA-Z]{1,20}"
+    r"\bDr\.?\s*(?:[A-Z]\.?\s+){0,2}[A-Z][a-zA-Z]{1,20}"
     r"(?:\s+[A-Z][a-zA-Z]{1,20}|\s+[A-Z]\.?(?![a-zA-Z])){0,3}"
 )
+
+GENERIC_HOSPITAL_PREFIX_WORDS = {
+    "a", "an", "the", "any", "some", "this", "that", "nearest", "nearby",
+    "closest", "best", "good", "top", "great", "emergency", "general",
+    "multispeciality", "multispecialty", "multi-specialty", "multi", "super",
+    "speciality", "specialty", "cardiology", "cardiac", "heart", "neurology",
+    "neuro", "orthopedic", "orthopaedic", "ortho", "pediatric", "paediatric",
+    "children", "childrens", "dental", "eye", "skin", "dermatology", "cancer",
+    "oncology", "maternity", "gynecology", "ent", "urology", "gastro",
+    "gastroenterology", "pulmonology", "psychiatric", "local", "government",
+    "govt", "private", "24/7", "24x7", "your", "my", "our", "find",
+}
+
+_HOSPITAL_SUFFIX_RE = (
+    r"(?:Hospitals?|Medical\s+Cent(?:re|er)|Medical\s+College(?:\s+Hospital)?|"
+    r"Nursing\s+Home|Health\s*care|Clinic|Polyclinic|Institute(?:\s+of\s+Medical\s+Sciences)?)"
+)
+
+
+def extract_hospital_from_query(text: str) -> tuple[str, str]:
+    """Extract a specific named hospital and optional city from a user query.
+
+    Returns ``(hospital_name, location)``. Generic phrases like
+    "nearest hospital" or "neurology hospital" return ``("", "")``.
+    """
+    if not text or not text.strip():
+        return "", ""
+
+    non_name_tokens = (
+        r"(?:in|at|from|of|near|to|for|with|and|or|find|me|a|an|the|any|"
+        r"doctor|doctors|specialist|specialists|available|nearest|nearby|closest)"
+    )
+    hosp_word = rf"(?!{non_name_tokens}\b)[A-Za-z][A-Za-z0-9.&'\-]*"
+    hosp_group = rf"(\b{hosp_word}(?:\s+{hosp_word}){{0,4}}\s+{_HOSPITAL_SUFFIX_RE})"
+    city_group = r"(?:\s*(?:,|\bin|\bat|\bnear)\s*([A-Za-z][A-Za-z.\-']*(?:\s+[A-Za-z][A-Za-z.\-']*){0,2}))?"
+
+    # Prefer match introduced by "in/at/near/from/of <Hospital Name>[, <City>]"
+    prep_pattern = re.compile(
+        rf"\b(?:in|at|from|of|near|to)\s+{hosp_group}{city_group}",
+        re.IGNORECASE,
+    )
+    bare_pattern = re.compile(
+        rf"{hosp_group}{city_group}",
+        re.IGNORECASE,
+    )
+
+    candidates = list(prep_pattern.finditer(text)) or list(bare_pattern.finditer(text))
+    for match in candidates:
+        raw_hosp = re.sub(r"\s+", " ", match.group(1)).strip(" .,?!;:")
+        raw_city = re.sub(r"\s+", " ", (match.group(2) or "")).strip(" .,?!;:")
+
+        words = raw_hosp.split()
+        while words and words[0].lower().strip(".,") in {
+            "find", "me", "doctor", "doctors", "specialist", "specialists",
+            "in", "at", "from", "of", "near", "to", "for", "a", "an", "the",
+            "any", "available", "neurology", "cardiology", "orthopedic",
+            "orthopaedic", "dermatology", "pediatric", "gynecology", "ent",
+            "urology", "gastroenterology", "oncology", "dental", "eye",
+        }:
+            words.pop(0)
+        if len(words) < 2:
+            continue
+
+        prefix_words = [w.lower().strip(".,") for w in words[:-1]]
+        if not prefix_words or all(pw in GENERIC_HOSPITAL_PREFIX_WORDS for pw in prefix_words):
+            continue
+
+        hosp_clean = " ".join(words)
+        if raw_city:
+            city_words = [w.lower().strip(".,") for w in raw_city.split()]
+            if any(cw in NON_LOCATION_WORDS for cw in city_words):
+                raw_city = ""
+        return hosp_clean, raw_city
+
+    return "", ""
 
 
 def extract_location_from_query(text: str) -> str:
     """Extract a city or neighborhood name from natural language like 'in Chennai' or 'near Velachery'."""
     if not text or not text.strip():
         return ""
+
+    hosp_name, hosp_city = extract_hospital_from_query(text)
+    if hosp_city:
+        return hosp_city
+
+    cleaned_text = text
+    if hosp_name:
+        cleaned_text = re.sub(re.escape(hosp_name), " ", cleaned_text, flags=re.IGNORECASE)
 
     word_pat = (
         r"(?!(?:in|near|at|around|from|for|with|having|because|due|since|"
@@ -444,7 +537,7 @@ def extract_location_from_query(text: str) -> str:
     )
 
     candidates: list[tuple[bool, str]] = []
-    for match in pattern.finditer(text):
+    for match in pattern.finditer(cleaned_text):
         raw = match.group(1).strip(" .,?!;:")
         raw = stop_split.split(raw, maxsplit=1)[0].strip(" .,?!;:")
         if not raw or len(raw) < 2:
@@ -492,6 +585,10 @@ class FacilityFinderService:
     @staticmethod
     def extract_location_from_query(text: str) -> str:
         return extract_location_from_query(text)
+
+    @staticmethod
+    def extract_hospital_from_query(text: str) -> tuple[str, str]:
+        return extract_hospital_from_query(text)
 
     @staticmethod
     def _keyword_matches(keyword: str, text_lower: str) -> bool:
@@ -1180,9 +1277,9 @@ out center tags 50;
         if not text:
             return []
 
-        # Fix search-engine bold-tag spacing artifacts ("Dr . Name" -> "Dr. Name")
+        # Fix spacing artifacts ("Dr . Name" -> "Dr. Name", "Dr.K. ARUNADEVI" -> "Dr. K. ARUNADEVI")
         normalized = re.sub(r"\b(Dr)\s*\.\s*", r"\1. ", text)
-        normalized = re.sub(r"\bDr\.([A-Z][a-z])", r"Dr. \1", normalized)
+        normalized = re.sub(r"\bDr\.([A-Za-z])", r"Dr. \1", normalized)
         normalized = re.sub(r"\s+", " ", normalized).strip()
 
         hospital_token_set = set(hospital_tokens)
@@ -1200,13 +1297,17 @@ out center tags 50;
             for part in parts:
                 part_clean = part.strip(".,;:-")
                 part_lower = part_clean.lower()
+                part_upper = part_clean.upper()
                 if not part_clean:
                     continue
-                if part_lower in DOCTOR_STOP_WORDS:
+                if part_lower in DOCTOR_STOP_WORDS or part_upper in DEGREE_AND_TITLE_ACRONYMS:
                     break
+                # Title-case ALL-CAPS surname/given-name words (e.g. ASOKAN -> Asokan)
+                # while keeping single-letter initials like "K." intact.
                 if len(part_clean) >= 2 and part_clean.isupper():
-                    break
-                cleaned_parts.append(part.rstrip(",;:"))
+                    cleaned_parts.append(part_clean.title())
+                else:
+                    cleaned_parts.append(part.rstrip(",;:"))
 
             if not cleaned_parts:
                 continue
@@ -1239,11 +1340,113 @@ out center tags 50;
 
         return found
 
+    @staticmethod
+    def _is_directory_domain(url_lower: str) -> bool:
+        return any(
+            dom in url_lower
+            for dom in (
+                "hexahealth.com", "practo.com", "lybrate.com", "credihealth.com",
+                "vaidam.com", "justdial.com", "sehat.com", "bdir.in", "timesmed.com",
+                "medindia.net", "skedoc.com",
+            )
+        )
+
+    def _crawl_url_for_doctors(
+        self,
+        url: str,
+        hospital_tokens: list[str],
+        specialist_title: str,
+        specialty_name: str,
+        max_doctors: int = 8,
+    ) -> list[dict]:
+        """Fetch an official hospital/department or directory page and extract verified doctors."""
+        if not url or not url.startswith("http"):
+            return []
+        try:
+            resp = self.client.get(url, headers=WEB_SEARCH_HEADERS, timeout=6)
+            if resp.status_code != 200 or "html" not in resp.headers.get("content-type", "").lower():
+                return []
+        except Exception:
+            return []
+
+        soup = BeautifulSoup(resp.text, "html.parser")
+        raw_page_title = soup.title.get_text(" ", strip=True) if soup.title else ""
+        page_title = raw_page_title.lower()
+        if not self._result_matches_hospital(page_title, url.lower(), hospital_tokens):
+            body_head = soup.get_text(" ", strip=True)[:1500].lower()
+            if not self._result_matches_hospital(body_head, url.lower(), hospital_tokens):
+                return []
+
+        is_directory = self._is_directory_domain(url.lower())
+        spec_stem = (specialty_name or specialist_title.split("/")[0]).lower()[:5]
+        url_has_specialty = bool(
+            spec_stem and (spec_stem in url.lower() or spec_stem in page_title)
+        )
+        official_name = ""
+        if not is_directory and raw_page_title:
+            for seg in re.split(r"\s*[|\-–—:]\s*", raw_page_title):
+                seg_clean = seg.strip()
+                if self._result_matches_hospital(seg_clean.lower(), "", hospital_tokens) and re.search(
+                    _HOSPITAL_SUFFIX_RE, seg_clean, re.IGNORECASE
+                ):
+                    official_name = seg_clean
+                    break
+
+        doctors: list[dict] = []
+        seen_names: set[str] = set()
+
+        def _collect_from_tags(tags, require_specialty_context: bool = False):
+            spec_words = {
+                w for w in re.findall(r"[a-z]{4,}", f"{specialty_name} {specialist_title}".lower())
+                if w not in {"physician", "surgeon", "specialist", "doctor"}
+            }
+            for tag in tags:
+                txt = tag.get_text(" ", strip=True)
+                if not txt or len(txt) > 220 or "dr" not in txt.lower():
+                    continue
+                if require_specialty_context and spec_words:
+                    card_node = tag.parent.parent if (tag.parent and tag.parent.parent) else tag.parent
+                    context_txt = (card_node.get_text(" ", strip=True) if card_node else txt).lower()
+                    if not any(sw in context_txt or sw[:5] in context_txt for sw in spec_words):
+                        continue
+                for doc_name in self._extract_doctor_names(txt, hospital_tokens):
+                    dedup_key = re.sub(r"[^a-z]", "", doc_name.lower())
+                    if dedup_key in seen_names:
+                        continue
+                    seen_names.add(dedup_key)
+                    doc_entry: dict = {
+                        "name": doc_name,
+                        "specialty": specialist_title,
+                        "source_url": url,
+                    }
+                    if official_name:
+                        doc_entry["_official_hospital_name"] = official_name
+                    doctors.append(doc_entry)
+                    if len(doctors) >= max_doctors:
+                        return
+
+        # Require specialty context on tags whenever the page itself is not specialty-scoped
+        need_ctx = is_directory or not url_has_specialty
+        _collect_from_tags(
+            soup.find_all(["h1", "h2", "h3", "h4", "strong"]),
+            require_specialty_context=not url_has_specialty,
+        )
+        if len(doctors) < max_doctors:
+            _collect_from_tags(
+                soup.find_all("a"),
+                require_specialty_context=need_ctx,
+            )
+        if not is_directory and len(doctors) < 3:
+            _collect_from_tags(soup.find_all(["li", "p"]), require_specialty_context=True)
+
+        return doctors
+
     def _parse_search_results_for_doctors(
         self,
         items: list[tuple[str, str, str]],
         hospital_tokens: list[str],
         specialist_title: str,
+        max_doctors: int = 3,
     ) -> list[dict]:
         doctors: list[dict] = []
         seen_names: set[str] = set()
@@ -1264,22 +1467,74 @@ out center tags 50;
                     "specialty": specialist_title,
                     "source_url": url or None,
                 })
-                if len(doctors) >= 3:
+                if len(doctors) >= max_doctors:
                     return doctors
         return doctors
+
+    def _search_yahoo_items(self, query: str) -> list[tuple[str, str, str]]:
+        items: list[tuple[str, str, str]] = []
+        try:
+            resp = self.client.get(
+                f"https://search.yahoo.com/search?p={quote_plus(query)}",
+                headers=WEB_SEARCH_HEADERS,
+                timeout=7,
+            )
+            if resp.status_code == 200:
+                soup = BeautifulSoup(resp.text, "html.parser")
+                for algo in soup.select("div.algo")[:8]:
+                    h3 = algo.select_one("h3")
+                    link = algo.select_one("h3 a") or algo.select_one("a")
+                    p = algo.select_one(".compText p") or algo.select_one("p")
+                    title = h3.get_text(" ", strip=True) if h3 else ""
+                    snippet = p.get_text(" ", strip=True) if p else ""
+                    href = self._decode_search_url(link.get("href", "") if link else "")
+                    if title or snippet:
+                        items.append((title, snippet, href))
+        except Exception:
+            pass
+        return items
+
+    def _search_bing_items(self, query: str) -> list[tuple[str, str, str]]:
+        items: list[tuple[str, str, str]] = []
+        try:
+            resp = self.client.get(
+                f"https://www.bing.com/search?q={quote_plus(query)}",
+                headers=WEB_SEARCH_HEADERS,
+                timeout=6,
+            )
+            if resp.status_code == 200:
+                soup = BeautifulSoup(resp.text, "html.parser")
+                for algo in soup.select("li.b_algo")[:8]:
+                    h2 = algo.select_one("h2")
+                    link = algo.select_one("h2 a") or algo.select_one("a")
+                    p = algo.select_one(".b_caption p") or algo.select_one("p")
+                    title = h2.get_text(" ", strip=True) if h2 else ""
+                    snippet = p.get_text(" ", strip=True) if p else ""
+                    href = self._decode_search_url(link.get("href", "") if link else "")
+                    if title or snippet:
+                        items.append((title, snippet, href))
+        except Exception:
+            pass
+        return items
 
     def _lookup_doctors_for_hospital(
         self,
         hospital_name: str,
         specialist_title: str,
         city_hint: str = "",
+        specialty_name: str = "",
+        max_doctors: int = 3,
+        allow_page_crawl: bool = False,
     ) -> list[dict]:
         clean_hosp = self._clean_hospital_name_for_search(hospital_name)
         hospital_tokens = self._distinctive_hospital_tokens(clean_hosp, city_hint)
         if not hospital_tokens:
             return []
 
-        cache_key = f"{clean_hosp.lower()}|{specialist_title.lower()}|{city_hint.lower()}"
+        cache_key = (
+            f"{clean_hosp.lower()}|{specialist_title.lower()}|{city_hint.lower()}|"
+            f"{max_doctors}|{int(allow_page_crawl)}"
+        )
         now = time.time()
         with self._cache_lock:
             if cache_key in self._doctor_cache:
@@ -1289,70 +1544,263 @@ out center tags 50;
 
         search_spec = self._simplify_specialist_for_search(specialist_title)
         doctors: list[dict] = []
+        matched_urls: list[str] = []
 
-        # 1) Primary lookup via Bing search (li.b_algo + .b_caption p)
-        try:
-            city_part = f" {city_hint}" if city_hint else ""
-            bing_query = f'"{clean_hosp}" "{search_spec}" doctor "Dr."{city_part}'
-            resp = self.client.get(
-                f"https://www.bing.com/search?q={quote_plus(bing_query)}",
-                headers=WEB_SEARCH_HEADERS,
-                timeout=6,
+        yahoo_terms = " ".join(
+            part for part in (clean_hosp, city_hint, specialty_name or search_spec, "doctors") if part
+        )
+        city_part = f" {city_hint}" if city_hint else ""
+        bing_query = f'"{clean_hosp}" "{search_spec}" doctor "Dr."{city_part}'
+
+        if allow_page_crawl:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_yahoo = pool.submit(self._search_yahoo_items, yahoo_terms)
+                f_bing = pool.submit(self._search_bing_items, bing_query)
+                all_items = f_yahoo.result() + f_bing.result()
+        else:
+            all_items = self._search_bing_items(bing_query)
+            snippet_docs = self._parse_search_results_for_doctors(
+                all_items, hospital_tokens, specialist_title, max_doctors=max_doctors
             )
-            if resp.status_code == 200:
-                soup = BeautifulSoup(resp.text, "html.parser")
-                bing_items: list[tuple[str, str, str]] = []
-                for algo in soup.select("li.b_algo")[:8]:
-                    h2 = algo.select_one("h2")
-                    link = algo.select_one("h2 a") or algo.select_one("a")
-                    p = algo.select_one(".b_caption p") or algo.select_one("p")
-                    title = h2.get_text(" ", strip=True) if h2 else ""
-                    snippet = p.get_text(" ", strip=True) if p else ""
-                    href = self._decode_search_url(
-                        link.get("href", "") if link else ""
-                    )
-                    if title or snippet:
-                        bing_items.append((title, snippet, href))
-                doctors = self._parse_search_results_for_doctors(
-                    bing_items, hospital_tokens, specialist_title
+            if not snippet_docs:
+                yahoo_items = self._search_yahoo_items(
+                    " ".join(part for part in (clean_hosp, city_hint, search_spec, "Dr.") if part)
                 )
-        except Exception:
-            pass
+                all_items.extend(yahoo_items)
 
-        # 2) Fallback via Yahoo search (Bing index without query truncation)
-        if not doctors:
-            try:
-                yahoo_terms = " ".join(
-                    part for part in (clean_hosp, city_hint, search_spec, "Dr.") if part
+        # Rank matching URLs so official hospital department pages precede directories
+        spec_stem = (specialty_name or search_spec).lower()[:5]
+        candidate_urls: list[tuple[int, str]] = []
+        seen_urls: set[str] = set()
+        for title, snippet, url in all_items:
+            if not url or url in seen_urls:
+                continue
+            combined = f"{title} {snippet}".lower()
+            if not self._result_matches_hospital(combined, url.lower(), hospital_tokens):
+                continue
+            seen_urls.add(url)
+            is_dir = self._is_directory_domain(url.lower())
+            has_spec = bool(spec_stem and (spec_stem in url.lower() or spec_stem in title.lower()))
+            priority = (0 if not is_dir else 2) + (0 if has_spec else 1)
+            candidate_urls.append((priority, url))
+        candidate_urls.sort(key=lambda x: x[0])
+        matched_urls = [u for _, u in candidate_urls[:2]]
+
+        if allow_page_crawl and matched_urls:
+            # Crawl the top-ranked URL first; if it is an official specialty page
+            # that already returns doctors, do not dilute with generic directory pages.
+            for u in matched_urls:
+                crawled = self._crawl_url_for_doctors(
+                    u,
+                    hospital_tokens,
+                    specialist_title,
+                    specialty_name or search_spec,
+                    max_doctors=max_doctors,
                 )
-                resp = self.client.get(
-                    f"https://search.yahoo.com/search?p={quote_plus(yahoo_terms)}",
-                    headers=WEB_SEARCH_HEADERS,
-                    timeout=7,
-                )
-                if resp.status_code == 200:
-                    soup = BeautifulSoup(resp.text, "html.parser")
-                    yahoo_items: list[tuple[str, str, str]] = []
-                    for algo in soup.select("div.algo")[:8]:
-                        h3 = algo.select_one("h3")
-                        link = algo.select_one("h3 a") or algo.select_one("a")
-                        p = algo.select_one(".compText p") or algo.select_one("p")
-                        title = h3.get_text(" ", strip=True) if h3 else ""
-                        snippet = p.get_text(" ", strip=True) if p else ""
-                        href = self._decode_search_url(
-                            link.get("href", "") if link else ""
-                        )
-                        if title or snippet:
-                            yahoo_items.append((title, snippet, href))
-                    doctors = self._parse_search_results_for_doctors(
-                        yahoo_items, hospital_tokens, specialist_title
-                    )
-            except Exception:
-                pass
+                seen_doc_keys = {re.sub(r"[^a-z]", "", d["name"].lower()) for d in doctors}
+                for doc in crawled:
+                    k = re.sub(r"[^a-z]", "", doc["name"].lower())
+                    if k not in seen_doc_keys:
+                        seen_doc_keys.add(k)
+                        doctors.append(doc)
+                        if len(doctors) >= max_doctors:
+                            break
+                if doctors and not self._is_directory_domain(u.lower()) and (
+                    spec_stem and spec_stem in u.lower()
+                ):
+                    break
+                if len(doctors) >= max_doctors:
+                    break
+
+        if len(doctors) < max_doctors:
+            snippet_docs = self._parse_search_results_for_doctors(
+                all_items, hospital_tokens, specialist_title, max_doctors=max_doctors
+            )
+            seen_doc_keys = {re.sub(r"[^a-z]", "", d["name"].lower()) for d in doctors}
+            for doc in snippet_docs:
+                k = re.sub(r"[^a-z]", "", doc["name"].lower())
+                if k not in seen_doc_keys:
+                    seen_doc_keys.add(k)
+                    doctors.append(doc)
+                    if len(doctors) >= max_doctors:
+                        break
 
         with self._cache_lock:
             self._doctor_cache[cache_key] = (time.time(), doctors)
         return [dict(d) for d in doctors]
+
+    def _resolve_named_hospital(
+        self,
+        hospital_name: str,
+        location: str = "",
+        user_lat: float | None = None,
+        user_lng: float | None = None,
+    ) -> Optional[dict]:
+        """Resolve a specific named hospital via Nominatim (OSM)."""
+        q = f"{hospital_name}, {location}".strip(" ,") if location else hospital_name
+        hosp_tokens = self._distinctive_hospital_tokens(hospital_name, location)
+        try:
+            resp = self.client.get(
+                NOMINATIM_ENDPOINT,
+                params={
+                    "q": q,
+                    "format": "jsonv2",
+                    "extratags": 1,
+                    "addressdetails": 1,
+                    "limit": 5,
+                },
+                timeout=8,
+            )
+            if resp.status_code != 200:
+                return None
+            items = resp.json()
+        except Exception:
+            return None
+
+        if not isinstance(items, list) or not items:
+            return None
+
+        best_item = None
+        for item in items:
+            name = (item.get("name") or item.get("display_name") or "").strip()
+            category = (item.get("category") or "").lower()
+            item_type = (item.get("type") or "").lower()
+            if hosp_tokens and not self._result_matches_hospital(name.lower(), "", hosp_tokens):
+                continue
+            if category == "amenity" and item_type in ("hospital", "clinic", "doctors"):
+                best_item = item
+                break
+            if best_item is None:
+                best_item = item
+
+        if best_item is None:
+            best_item = items[0]
+
+        lat = float(best_item["lat"])
+        lng = float(best_item["lon"])
+        addr_obj = best_item.get("address", {})
+        extra = best_item.get("extratags", {}) or {}
+        resolved_name = (best_item.get("name") or hospital_name).strip()
+        city = self._clean_city_name(
+            addr_obj.get("city")
+            or addr_obj.get("town")
+            or addr_obj.get("state_district")
+            or location
+        )
+        distance_km = (
+            self._haversine_km(float(user_lat), float(user_lng), lat, lng)
+            if user_lat is not None and user_lng is not None
+            else None
+        )
+        return {
+            "name": resolved_name,
+            "latitude": lat,
+            "longitude": lng,
+            "address": best_item.get("display_name", ""),
+            "city": city,
+            "phone": extra.get("phone") or extra.get("contact:phone") or "",
+            "opening_hours": extra.get("opening_hours", ""),
+            "emergency": extra.get("emergency", "") == "yes",
+            "amenity": best_item.get("type") or "hospital",
+            "osm_type": best_item.get("osm_type", ""),
+            "osm_id": best_item.get("osm_id"),
+            "distance_km": distance_km,
+        }
+
+    def _find_specific_hospital_doctors(
+        self,
+        health_issue: str,
+        hospital_name: str,
+        location: str = "",
+        user_lat: float | None = None,
+        user_lng: float | None = None,
+        include_ratings: bool = False,
+    ) -> dict:
+        """Find verified specialty doctors at a specific named hospital."""
+        specialty_info = self.map_health_issue_to_specialty(health_issue)
+        specialist_title = specialty_info["specialist_title"]
+        specialty_name = specialty_info["specialty"]
+
+        hospital = self._resolve_named_hospital(hospital_name, location, user_lat, user_lng)
+        if hospital is not None:
+            hospital = self._enrich_osm_tags(hospital)
+            city_hint = hospital.get("city") or self._clean_city_name(location)
+            lat, lng = hospital["latitude"], hospital["longitude"]
+            resolved_loc = True
+        else:
+            coords = self.geocode_location(location) if location else None
+            lat = coords[0] if coords else None
+            lng = coords[1] if coords else None
+            city_hint = self._clean_city_name(location)
+            resolved_loc = coords is not None
+            hospital = {
+                "name": hospital_name,
+                "latitude": lat,
+                "longitude": lng,
+                "address": location or "",
+                "city": city_hint,
+                "phone": "",
+                "opening_hours": "",
+                "emergency": False,
+                "amenity": "hospital",
+                "distance_km": None,
+            }
+
+        doctors = self._lookup_doctors_for_hospital(
+            hospital_name=hospital["name"],
+            specialist_title=specialist_title,
+            city_hint=city_hint,
+            specialty_name=specialty_name,
+            max_doctors=10,
+            allow_page_crawl=True,
+        )
+        # If OSM short name (e.g. "Ramakrishna Hospital") differed from user input or returned few docs,
+        # retry with user's exact phrasing if different
+        if not doctors and hospital["name"].lower() != hospital_name.lower():
+            doctors = self._lookup_doctors_for_hospital(
+                hospital_name=hospital_name,
+                specialist_title=specialist_title,
+                city_hint=city_hint,
+                specialty_name=specialty_name,
+                max_doctors=10,
+                allow_page_crawl=True,
+            )
+
+        spec_label = specialty_name.title()
+        for doc in doctors:
+            official = doc.pop("_official_hospital_name", "")
+            if official and hospital["name"].lower() in official.lower() and len(official) <= 65:
+                hospital["name"] = official
+        hospital["category"] = "hospital"
+        hospital["specialty"] = specialty_name
+        hospital["facility_type"] = f"{spec_label} Department"
+        hospital["recommended_specialist"] = specialist_title
+        hospital["doctors"] = doctors
+        hospital["source"] = "openstreetmap" if resolved_loc else "web_search"
+        hospital["maps_url"] = (
+            self.generate_maps_directions_url(hospital["name"], city_hint or location, user_lat, user_lng)
+            if (user_lat is not None and user_lng is not None)
+            else self.generate_maps_search_url(hospital["name"], city_hint or location, lat, lng)
+        )
+
+        facilities = [hospital]
+        if include_ratings:
+            facilities = [self._enrich_rating(hospital)]
+
+        return {
+            "specialty": specialty_name,
+            "specialist_title": specialist_title,
+            "recommended_specialist": specialist_title,
+            "specific_hospital": hospital["name"],
+            "facility_types": [f"{spec_label} Department"],
+            "search_url": self.generate_maps_search_url(
+                f"{hospital['name']} {city_hint}".strip(), city_hint or location, lat, lng
+            ),
+            "facilities": facilities,
+            "latitude": lat,
+            "longitude": lng,
+            "resolved_location": resolved_loc,
+        }
 
     # ─── Main search ──────────────────────────────────────────────────────
     def find_facilities(
@@ -1363,18 +1811,35 @@ out center tags 50;
         longitude: float | None = None,
         include_ratings: bool = False,
         include_pharmacies: bool = True,
+        hospital_name: str = "",
     ) -> dict:
-        if not location or location.strip().lower() in ("nearby", "near me"):
-            extracted = self.extract_location_from_query(health_issue)
+        detected_hosp, detected_city = self.extract_hospital_from_query(health_issue)
+        target_hospital = (hospital_name or "").strip() or detected_hosp
+
+        if not location or location.strip().lower() in ("nearby", "near me", "around me", "closest"):
+            extracted = detected_city or self.extract_location_from_query(health_issue)
             if extracted:
                 location = extracted
 
+        if target_hospital:
+            return self._find_specific_hospital_doctors(
+                health_issue=health_issue,
+                hospital_name=target_hospital,
+                location=location,
+                user_lat=latitude,
+                user_lng=longitude,
+                include_ratings=include_ratings,
+            )
+
         specialty_info = self.map_health_issue_to_specialty(health_issue)
+        has_explicit_location = bool(
+            location and location.strip().lower() not in ("nearby", "near me", "around me", "closest")
+        )
         coords = None
-        if latitude is not None and longitude is not None:
-            coords = (float(latitude), float(longitude))
-        elif location and location.strip().lower() not in ("nearby", "near me"):
+        if has_explicit_location:
             coords = self.geocode_location(location)
+        if coords is None and latitude is not None and longitude is not None:
+            coords = (float(latitude), float(longitude))
 
         if coords is None:
             return self._build_curated_facilities(
@@ -1455,6 +1920,8 @@ out center tags 50;
                     )
                 )
             for h, docs in zip(top_hospitals, doctor_lists):
+                for doc in docs:
+                    doc.pop("_official_hospital_name", None)
                 amenity = h.get("amenity") or "hospital"
                 category = "clinic" if amenity in ("clinic", "dentist") else "hospital"
                 spec_label = specialty_info["specialty"].title()
@@ -1613,7 +2080,15 @@ out center tags 50;
         ]
 
         lines: list[str] = []
-        if hospitals:
+        specific_hospital = result.get("specific_hospital")
+        if specific_hospital and hospitals:
+            lines.extend([
+                f"**{specialty} Doctors at {specific_hospital}**",
+                "",
+            ])
+            for i, f in enumerate(hospitals, 1):
+                lines.extend(self._format_facility_entry(i, f, specialist_title))
+        elif hospitals:
             lines.extend([
                 f"**Recommended Specialist to Ask For:** {specialist_title} ({specialty})",
                 "",

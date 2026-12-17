@@ -84,6 +84,71 @@ class TestDomainGuardrailAndExtraction(unittest.TestCase):
             FacilityFinderService.extract_location_from_query("I have pain in my shoulder"),
             "",
         )
+        self.assertEqual(
+            FacilityFinderService.extract_location_from_query(
+                "Find me a neurology doctor in Ramakrishna Hospital, Coimbatore."
+            ),
+            "Coimbatore",
+        )
+
+    def test_hospital_extraction_and_allcaps_doctor_parsing(self):
+        self.assertEqual(
+            FacilityFinderService.extract_hospital_from_query(
+                "Find me a neurology doctor in Ramakrishna Hospital, Coimbatore."
+            ),
+            ("Ramakrishna Hospital", "Coimbatore"),
+        )
+        self.assertEqual(
+            FacilityFinderService.extract_hospital_from_query("Find nearest neurology hospital"),
+            ("", ""),
+        )
+        parsed = FacilityFinderService._extract_doctor_names(
+            "Dr. K. ASOKAN MD, DM; Dr. N. VEDHANAYAGAM MBBS, DNB; Dr.K.  ARUNADEVI MBBS, DM Neurology",
+            ["ramakrishna"],
+        )
+        self.assertEqual(
+            parsed,
+            ["Dr. K. Asokan", "Dr. N. Vedhanayagam", "Dr. K. Arunadevi"],
+        )
+
+    def test_explicit_hospital_overrides_unrelated_gps_coords(self):
+        ff = FacilityFinderService()
+        try:
+            mock_resolved = {
+                "name": "Ramakrishna Hospital",
+                "latitude": 11.0207,
+                "longitude": 76.9724,
+                "address": "100 Feet Road, Siddhapudur, Coimbatore, 641044",
+                "city": "Coimbatore",
+                "phone": "",
+                "opening_hours": "",
+                "emergency": False,
+                "amenity": "hospital",
+                "distance_km": 131.6,
+            }
+            mock_docs = [
+                {"name": "Dr. K. Asokan", "specialty": "Neurologist", "source_url": "https://www.sriramakrishnahospital.com/doctors/best-neurologists-in-coimbatore/"},
+                {"name": "Dr. N. Vedhanayagam", "specialty": "Neurologist", "source_url": "https://www.sriramakrishnahospital.com/doctors/best-neurologists-in-coimbatore/"},
+                {"name": "Dr. K. Arunadevi", "specialty": "Neurologist", "source_url": "https://www.sriramakrishnahospital.com/doctors/best-neurologists-in-coimbatore/"},
+            ]
+            with patch.object(ff, "_resolve_named_hospital", return_value=mock_resolved), \
+                 patch.object(ff, "_enrich_osm_tags", return_value=mock_resolved), \
+                 patch.object(ff, "_lookup_doctors_for_hospital", return_value=mock_docs), \
+                 patch.object(ff, "_overpass_query", side_effect=AssertionError("Overpass must not run for named hospital")):
+                res = ff.find_facilities(
+                    "Find me a neurology doctor in Ramakrishna Hospital, Coimbatore.",
+                    location="",
+                    latitude=11.223756,
+                    longitude=78.163118,
+                )
+            self.assertEqual(res["specific_hospital"], "Ramakrishna Hospital")
+            self.assertEqual(len(res["facilities"]), 1)
+            self.assertEqual(
+                [d["name"] for d in res["facilities"][0]["doctors"]],
+                ["Dr. K. Asokan", "Dr. N. Vedhanayagam", "Dr. K. Arunadevi"],
+            )
+        finally:
+            ff.close()
 
     def test_local_kb_lexical_fallback_finds_diabetes(self):
         dummy_embedder = MagicMock()

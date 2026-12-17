@@ -412,6 +412,7 @@ def _run_facility_lookup(
     location: str,
     latitude: float | None,
     longitude: float | None,
+    hospital_name: str = "",
 ) -> tuple[dict | None, str]:
     """Query nearest specialty hospitals (with doctor lookup) and pharmacies."""
     ff = FacilityFinderService()
@@ -423,11 +424,13 @@ def _run_facility_lookup(
             latitude=latitude,
             longitude=longitude,
             include_pharmacies=True,
+            hospital_name=hospital_name,
         )
         facility_md = ff.format_facilities_as_markdown(facility_result)
         facility_data = {
             "specialty": facility_result["specialty"],
             "recommended_specialist": facility_result.get("recommended_specialist"),
+            "specific_hospital": facility_result.get("specific_hospital"),
             "facility_types": facility_result["facility_types"],
             "search_url": facility_result["search_url"],
             "facilities": facility_result["facilities"],
@@ -513,6 +516,10 @@ async def chat(
 
     system_prompt = llm_service.system_prompt.replace("{disclaimer}", settings.HEALTH_DISCLAIMER)
     sources = []
+    facility_data = None
+    pre_facility_md = ""
+    req_lat = request.latitude
+    req_lng = request.longitude
 
     if request.file_sources:
         file_chunks_total = 0
@@ -547,6 +554,21 @@ async def chat(
         if context_sections:
             system_prompt += "\n\n" + "\n\n".join(context_sections)
 
+        if _has_facility_intent(request.message):
+            try:
+                facility_data, pre_facility_md = await run_in_threadpool(
+                    _run_facility_lookup, request.message, "", req_lat, req_lng
+                )
+                if facility_data and pre_facility_md:
+                    system_prompt += (
+                        "\n\nVerified Facility & Doctor Lookup Context (ALREADY COMPLETED — DO NOT say 'Let me search' "
+                        "and DO NOT output a ```facility_finder``` JSON block; write a brief 1-2 sentence intro naming "
+                        "the exact verified hospital/doctors/pharmacies below and include the disclaimer):\n"
+                        + pre_facility_md
+                    )
+            except Exception as e:
+                logger.error("pre-LLM facility lookup failed: %s", e, exc_info=True)
+
     messages = [{"role": "system", "content": system_prompt}]
     messages.extend(history)
 
@@ -568,24 +590,31 @@ async def chat(
             raise HTTPException(status_code=503, detail=user_facing_message(e))
         raise HTTPException(status_code=502, detail=user_facing_message(e))
 
-    # Detect facility_finder tool call in LLM response or fallback trigger words
-    facility_data = None
-    req_lat = request.latitude
-    req_lng = request.longitude
-
+    # Strip any facility_finder block emitted by the LLM
     facility_match = re.search(
         r"```\s*facility_finder\s*\n?\s*(\{.*?\})\s*\n?\s*```",
         reply,
         re.DOTALL | re.IGNORECASE,
     )
-    if facility_match:
+    if facility_data is not None:
+        if facility_match:
+            reply = re.sub(
+                r"```\s*facility_finder\s*\n?\s*\{.*?\}\s*\n?\s*```",
+                "",
+                reply,
+                flags=re.DOTALL | re.IGNORECASE,
+            ).strip()
+        if pre_facility_md:
+            reply = f"{reply}\n\n{pre_facility_md}" if reply else pre_facility_md
+    elif facility_match:
         try:
             raw_json = facility_match.group(1).strip()
             facility_params = json.loads(raw_json)
             health_issue = facility_params.get("health_issue", "").strip() or request.message
             location = facility_params.get("location", "").strip()
+            hosp_name = facility_params.get("hospital_name", "").strip()
             facility_data, facility_md = await run_in_threadpool(
-                _run_facility_lookup, health_issue, location, req_lat, req_lng
+                _run_facility_lookup, health_issue, location, req_lat, req_lng, hosp_name
             )
             reply = re.sub(
                 r"```\s*facility_finder\s*\n?\s*\{.*?\}\s*\n?\s*```",
@@ -596,15 +625,6 @@ async def chat(
             reply = f"{reply}\n\n{facility_md}" if reply else facility_md
         except Exception as e:
             logger.error("facility_finder regex processing failed: %s", e, exc_info=True)
-
-    if not facility_data and _has_facility_intent(request.message):
-        try:
-            facility_data, facility_md = await run_in_threadpool(
-                _run_facility_lookup, request.message, "", req_lat, req_lng
-            )
-            reply = f"{reply}\n\n{facility_md}" if reply else facility_md
-        except Exception as e:
-            logger.error("automatic facility finder fallback failed: %s", e, exc_info=True)
 
     sources_str = json.dumps(sources) if sources else ""
     chat_service.add_message(conv.id, "assistant", reply, sources_str)
