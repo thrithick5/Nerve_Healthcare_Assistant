@@ -3,8 +3,6 @@ from typing import Dict, Any, Optional
 from PIL import Image
 from app.core.config import Settings
 from app.services.ingestion_service import IngestionService
-import pytesseract
-from pdf2image import convert_from_path
 import os
 
 class FileProcessor:
@@ -29,6 +27,7 @@ class FileProcessor:
     def process_image(self, image_path: str, title: str) -> Dict[str, Any]:
         """Process an image file using OCR."""
         try:
+            import pytesseract
             image = Image.open(image_path)
             text = pytesseract.image_to_string(image)
             return self.ingest_extracted_text(title, text, f"image:{os.path.basename(image_path)}")
@@ -38,6 +37,8 @@ class FileProcessor:
     def process_pdf(self, pdf_path: str, title: str) -> Dict[str, Any]:
         """Process a PDF file and extract text from all pages."""
         try:
+            import pytesseract
+            from pdf2image import convert_from_path
             images = convert_from_path(pdf_path, dpi=200, timeout=30)
             all_text = ""
             for i, image in enumerate(images):

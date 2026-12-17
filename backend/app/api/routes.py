@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Query, Header
 from sqlalchemy.orm import Session
 from typing import Optional
@@ -5,7 +7,9 @@ from fastapi.responses import JSONResponse
 import os
 import json
 import ast
+import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from app.models.schemas import (
     ChatRequest, ChatResponse, ResetResponse, HealthResponse, Source,
     IngestResponse, RegisterRequest, LoginRequest, AuthResponse,
@@ -22,12 +26,50 @@ from app.services.auth_service import (
 )
 from app.services.chat_history_service import ChatHistoryService
 from app.core.config import Settings
-from app.dependencies import get_settings, get_llm_service, get_ingestion_service, get_file_processor, get_facility_finder
+from app.dependencies import (
+    get_settings, get_llm_service, get_ingestion_service,
+    get_file_processor, get_facility_finder, get_web_search_service,
+)
 from app.database.connection import check_database_reachable, get_db
 from app.database.models import ConversationFile
+from app.services.domain_guardrail import check_medical_domain
 from app.services.file_processor import FileProcessor
 from app.services.facility_finder_service import FacilityFinderService
+from app.services.web_search_service import WebSearchService
 from starlette.concurrency import run_in_threadpool
+
+logger = logging.getLogger(__name__)
+
+_MEDICATION_QUERY_RE = re.compile(
+    r"\b(?:medicine|medicines|medication|medications|drug|drugs|tablet|tablets|"
+    r"tab|tabs|pill|pills|capsule|capsules|cap|caps|syrup|syrups|drops|ointment|"
+    r"cream|gel|inhaler|injection|dosage|dose|side\s+effects?|adverse\s+effects?|"
+    r"uses?\s+of|use\s+of|composition|substitute|substitutes|alternative|"
+    r"alternatives|generic|overdose|contraindication|contraindications|"
+    r"inderal|dolo|crocin|paracetamol|acetaminophen|ibuprofen|aspirin|"
+    r"metformin|amoxicillin|azithromycin|omeprazole|propranolol|atorvastatin|"
+    r"cetirizine|combiflam|calpol|augmentin|azithral|allegra|montair|"
+    r"ecosprin|telma|atorva|pan\s*-?\s*d|rantac)\b"
+    r"|\b\d{1,4}\s?(?:mg|mcg|ml|gm|iu)\b",
+    re.IGNORECASE,
+)
+
+_FACILITY_TRIGGER_WORDS = (
+    "hospital", "hospitals", "clinic", "clinics", "nearest", "nearby",
+    "near me", "around me", "closest", "doctor", "doctors", "pharmacy",
+    "pharmacies", "medical store", "chemist", "find me", "emergency",
+    "care center", "specialist", "where to go", "which doctor",
+    "ambulance", "urgent care",
+)
+
+
+def _is_medication_query(text: str) -> bool:
+    return bool(_MEDICATION_QUERY_RE.search(text or ""))
+
+
+def _has_facility_intent(text: str) -> bool:
+    lowered = (text or "").lower()
+    return any(w in lowered for w in _FACILITY_TRIGGER_WORDS)
 
 router = APIRouter()
 
@@ -274,6 +316,130 @@ async def upload_file(
         if os.path.exists(file_path):
             os.remove(file_path)
 
+def _should_scrape_1mg(text: str, kb_sources: list[dict]) -> bool:
+    if _is_medication_query(text):
+        return True
+    # Catch brand-name tablet questions phrased as "what is <Brand>?" when not in KB
+    if not kb_sources and not _has_facility_intent(text):
+        if re.search(r"\b(?:what\s+is|tell\s+me\s+about|info(?:rmation)?\s+(?:on|about)|uses?\s+for)\b", text, re.IGNORECASE):
+            if not re.search(r"\b(?:pain|ache|fever|cough|cold|flu|cancer|diabetes|stroke|heart\s+attack|symptom)\b", text, re.IGNORECASE):
+                return True
+    return False
+
+
+def _gather_medical_context(
+    message: str,
+    llm_service: LLMService,
+    settings: Settings,
+    web_search_service: WebSearchService,
+) -> tuple[list[dict], list[str]]:
+    """Retrieve KB chunks, 1mg drug info, and web search fallback cleanly."""
+    sources: list[dict] = []
+    context_sections: list[str] = []
+
+    kb_min_rel = getattr(settings, "RAG_MIN_RELEVANCE", 0.45)
+    kb_sources = llm_service.retrieval_service.query(message, min_score=kb_min_rel)
+    if kb_sources:
+        sources.extend(kb_sources)
+        kb_parts = [f"Source: {s['title']}\n{s['content']}" for s in kb_sources]
+        context_sections.append("Relevant medical knowledge base context:\n" + "\n\n".join(kb_parts))
+
+    run_scraper = bool(settings.ENABLE_SCRAPER and _should_scrape_1mg(message, kb_sources))
+    top_kb_score = max((s.get("relevance_score", 0.0) for s in kb_sources), default=0.0)
+    is_drug_q = _is_medication_query(message)
+    need_web_search = bool(
+        getattr(settings, "ENABLE_WEB_SEARCH", True)
+        and (not kb_sources or top_kb_score < 0.78 or is_drug_q)
+    )
+
+    def _run_1mg() -> list[dict]:
+        from app.services.scraper.medical_scraper import MedicalScraper
+        scraper = MedicalScraper()
+        try:
+            return scraper.get_structured_info(message)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("1mg scraper failed: %s", exc)
+            return []
+        finally:
+            scraper.close()
+
+    def _run_web() -> list[dict]:
+        try:
+            max_res = getattr(settings, "WEB_SEARCH_MAX_RESULTS", 4)
+            return web_search_service.search(message, max_results=max_res, is_drug_query=is_drug_q)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Web search failed: %s", exc)
+            return []
+
+    scraper_sources: list[dict] = []
+    web_sources: list[dict] = []
+
+    if run_scraper and need_web_search:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_1mg = pool.submit(_run_1mg)
+            f_web = pool.submit(_run_web)
+            scraper_sources = f_1mg.result()
+            web_sources = f_web.result()
+    elif run_scraper:
+        scraper_sources = _run_1mg()
+    elif need_web_search:
+        web_sources = _run_web()
+
+    if scraper_sources:
+        sources.extend(scraper_sources)
+        mg_parts = [
+            f"Source: {s['title']} ({s.get('url', 'https://www.1mg.com')})\n{s['content']}"
+            for s in scraper_sources
+        ]
+        context_sections.append("1mg by Tata medication database context:\n" + "\n\n".join(mg_parts))
+
+    if web_sources:
+        seen_urls = {s.get("url") for s in sources if s.get("url")}
+        unique_web = [w for w in web_sources if not w.get("url") or w["url"] not in seen_urls]
+        if unique_web:
+            sources.extend(unique_web)
+            web_parts = [
+                f"Source: {s['title']} ({s.get('url', '')})\n{s['content']}"
+                for s in unique_web
+            ]
+            context_sections.append("Medical web search context:\n" + "\n\n".join(web_parts))
+
+    return sources, context_sections
+
+
+def _run_facility_lookup(
+    health_issue: str,
+    location: str,
+    latitude: float | None,
+    longitude: float | None,
+) -> tuple[dict | None, str]:
+    """Query nearest specialty hospitals (with doctor lookup) and pharmacies."""
+    ff = FacilityFinderService()
+    try:
+        resolved_loc = (location or "").strip() or FacilityFinderService.extract_location_from_query(health_issue)
+        facility_result = ff.find_facilities(
+            health_issue,
+            resolved_loc,
+            latitude=latitude,
+            longitude=longitude,
+            include_pharmacies=True,
+        )
+        facility_md = ff.format_facilities_as_markdown(facility_result)
+        facility_data = {
+            "specialty": facility_result["specialty"],
+            "recommended_specialist": facility_result.get("recommended_specialist"),
+            "facility_types": facility_result["facility_types"],
+            "search_url": facility_result["search_url"],
+            "facilities": facility_result["facilities"],
+            "latitude": facility_result.get("latitude"),
+            "longitude": facility_result.get("longitude"),
+            "resolved_location": facility_result.get("resolved_location", False),
+        }
+        return facility_data, facility_md
+    finally:
+        ff.close()
+
+
 # ─── CHAT ROUTE ───────────────────────────────────────────────────────────
 @router.post("/chat", response_model=ChatResponse)
 async def chat(
@@ -281,6 +447,7 @@ async def chat(
     authorization: str = Header(default=""),
     llm_service: LLMService = Depends(get_llm_service),
     settings: Settings = Depends(get_settings),
+    web_search_service: WebSearchService = Depends(get_web_search_service),
     db: Session = Depends(get_db),
 ):
     token = extract_token(authorization)
@@ -321,9 +488,30 @@ async def chat(
 
     history = chat_service.get_history_for_llm(conv.id)
 
-    system_prompt = llm_service.system_prompt.replace("{disclaimer}", settings.HEALTH_DISCLAIMER)
+    # Enforce healthcare-only domain boundary before running RAG/scraper/web-search
+    if not request.file_sources:
+        guardrail = await run_in_threadpool(
+            check_medical_domain,
+            request.message,
+            history,
+            llm_service.client,
+            llm_service._model_candidates()[0] if llm_service.client else None,
+        )
+        if not guardrail.get("is_medical", True):
+            refusal_reply = guardrail.get("refusal_message") or (
+                "I am Nerve, a dedicated healthcare assistant, so I can only answer "
+                "questions related to health, medicine, medications, and wellness."
+            )
+            chat_service.add_message(conv.id, "assistant", refusal_reply, "")
+            return ChatResponse(
+                reply=refusal_reply,
+                conversation_id=conv.id,
+                disclaimer=settings.HEALTH_DISCLAIMER,
+                sources=None,
+                title=conv.title,
+            )
 
-    context = None
+    system_prompt = llm_service.system_prompt.replace("{disclaimer}", settings.HEALTH_DISCLAIMER)
     sources = []
 
     if request.file_sources:
@@ -345,35 +533,19 @@ async def chat(
                         "source": fc.source,
                     })
         if file_context_parts:
-            system_prompt += f"\n\nUploaded file context:\n" + "\n\n".join(file_context_parts)
+            system_prompt += "\n\nUploaded file context:\n" + "\n\n".join(file_context_parts)
         if file_chunks_total <= 50:
             system_prompt += "\n\nNOTE: The uploaded file OCR produced no readable text. The image could not be interpreted."
     else:
-        # Single retrieval pass: one embedding call per message. Calling
-        # get_context() + query() would embed the same text twice and burn
-        # through Mistral's per-minute quota twice as fast.
-        sources = llm_service.retrieval_service.query(request.message)
-        if sources:
-            context_parts = [f"Source: {s['title']}\n{s['content']}" for s in sources]
-            system_prompt += "\n\nRelevant medical context:\n" + "\n\n".join(context_parts)
-
-    if settings.ENABLE_SCRAPER:
-        _msg_lower = request.message.lower()
-        _drug_keywords = ["medicine", "medication", "drug", "dosage", "dose", "side effect",
-                          "tablet", "syrup", "pill", "cough syrup", "paracetamol", "antibiotic",
-                          "painkiller", "injection", "ointment", "what is", "uses of"]
-        if any(kw in _msg_lower for kw in _drug_keywords):
-            try:
-                from app.services.scraper.medical_scraper import MedicalScraper
-                scraper = MedicalScraper()
-                try:
-                    scraper_sources = scraper.get_structured_info(request.message)
-                    if scraper_sources:
-                        sources.extend(scraper_sources)
-                finally:
-                    scraper.close()
-            except Exception:
-                pass
+        sources, context_sections = await run_in_threadpool(
+            _gather_medical_context,
+            request.message,
+            llm_service,
+            settings,
+            web_search_service,
+        )
+        if context_sections:
+            system_prompt += "\n\n" + "\n\n".join(context_sections)
 
     messages = [{"role": "system", "content": system_prompt}]
     messages.extend(history)
@@ -388,7 +560,7 @@ async def chat(
     )
 
     try:
-        reply = llm_service.complete_chat(messages)
+        reply = await run_in_threadpool(lambda: llm_service.complete_chat(messages))
     except Exception as e:  # noqa: BLE001 - must classify any SDK error
         if is_auth_error(e):
             raise HTTPException(status_code=502, detail=user_facing_message(e))
@@ -396,8 +568,7 @@ async def chat(
             raise HTTPException(status_code=503, detail=user_facing_message(e))
         raise HTTPException(status_code=502, detail=user_facing_message(e))
 
-    # Detect facility_finder tool call in LLM response
-    # The regex is intentionally flexible to handle different LLM whitespace formats
+    # Detect facility_finder tool call in LLM response or fallback trigger words
     facility_data = None
     req_lat = request.latitude
     req_lng = request.longitude
@@ -411,69 +582,29 @@ async def chat(
         try:
             raw_json = facility_match.group(1).strip()
             facility_params = json.loads(raw_json)
-            health_issue = facility_params.get("health_issue", "").strip()
+            health_issue = facility_params.get("health_issue", "").strip() or request.message
             location = facility_params.get("location", "").strip()
-            if not location and req_lat is None:
-                location = ""
-            if health_issue:
-                ff = FacilityFinderService()
-                try:
-                    facility_result = ff.find_facilities(
-                        health_issue, location, latitude=req_lat, longitude=req_lng
-                    )
-                    facility_md = ff.format_facilities_as_markdown(facility_result)
-                    facility_data = {
-                        "specialty": facility_result["specialty"],
-                        "facility_types": facility_result["facility_types"],
-                        "search_url": facility_result["search_url"],
-                        "facilities": facility_result["facilities"],
-                        "latitude": facility_result.get("latitude"),
-                        "longitude": facility_result.get("longitude"),
-                        "resolved_location": facility_result.get("resolved_location", False),
-                    }
-                    reply = re.sub(
-                        r"```\s*facility_finder\s*\n?\s*\{.*?\}\s*\n?\s*```",
-                        "",
-                        reply,
-                        flags=re.DOTALL | re.IGNORECASE,
-                    ).strip()
-                    reply = f"{reply}\n\n{facility_md}" if reply else facility_md
-                finally:
-                    ff.close()
+            facility_data, facility_md = await run_in_threadpool(
+                _run_facility_lookup, health_issue, location, req_lat, req_lng
+            )
+            reply = re.sub(
+                r"```\s*facility_finder\s*\n?\s*\{.*?\}\s*\n?\s*```",
+                "",
+                reply,
+                flags=re.DOTALL | re.IGNORECASE,
+            ).strip()
+            reply = f"{reply}\n\n{facility_md}" if reply else facility_md
         except Exception as e:
-            import logging
-            logging.getLogger(__name__).error(f"facility_finder regex processing failed: {e}", exc_info=True)
+            logger.error("facility_finder regex processing failed: %s", e, exc_info=True)
 
-    # Automatic fallback: If facility_data wasn't triggered by LLM tool tag, check user query directly
-    if not facility_data:
-        facility_trigger_words = [
-            "hospital", "clinic", "nearest", "doctor", "pharmacy", "find me",
-            "around me", "near me", "emergency", "care center", "specialist"
-        ]
-        msg_lower = request.message.lower()
-        if any(w in msg_lower for w in facility_trigger_words):
-            try:
-                ff = FacilityFinderService()
-                try:
-                    facility_result = ff.find_facilities(
-                        request.message, "", latitude=req_lat, longitude=req_lng
-                    )
-                    facility_md = ff.format_facilities_as_markdown(facility_result)
-                    facility_data = {
-                        "specialty": facility_result["specialty"],
-                        "facility_types": facility_result["facility_types"],
-                        "search_url": facility_result["search_url"],
-                        "facilities": facility_result["facilities"],
-                        "latitude": facility_result.get("latitude"),
-                        "longitude": facility_result.get("longitude"),
-                        "resolved_location": facility_result.get("resolved_location", False),
-                    }
-                    reply = f"{reply}\n\n{facility_md}" if reply else facility_md
-                finally:
-                    ff.close()
-            except Exception as e:
-                import logging
-                logging.getLogger(__name__).error(f"automatic facility finder fallback failed: {e}", exc_info=True)
+    if not facility_data and _has_facility_intent(request.message):
+        try:
+            facility_data, facility_md = await run_in_threadpool(
+                _run_facility_lookup, request.message, "", req_lat, req_lng
+            )
+            reply = f"{reply}\n\n{facility_md}" if reply else facility_md
+        except Exception as e:
+            logger.error("automatic facility finder fallback failed: %s", e, exc_info=True)
 
     sources_str = json.dumps(sources) if sources else ""
     chat_service.add_message(conv.id, "assistant", reply, sources_str)

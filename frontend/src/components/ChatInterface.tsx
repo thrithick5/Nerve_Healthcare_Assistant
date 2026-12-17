@@ -80,20 +80,20 @@ function isErrorMessage(content: string): boolean {
 
 const SUGGESTIONS = [
   {
-    title: 'Symptoms guide',
+    title: 'Tablet uses & side effects',
+    prompt: 'What is the use of Dolo 650 tablet?',
+  },
+  {
+    title: 'Symptom guidance',
+    prompt: 'I have shoulder pain and leg pain, what could cause it?',
+  },
+  {
+    title: 'Nearby hospitals & doctors',
+    prompt: 'Find nearest hospitals, doctors, and pharmacies for chest pain',
+  },
+  {
+    title: 'Diabetes symptoms',
     prompt: 'What are the symptoms of diabetes?',
-  },
-  {
-    title: 'Manage condition',
-    prompt: 'How to manage high blood pressure?',
-  },
-  {
-    title: 'Nutrition advice',
-    prompt: 'What to eat for a sore throat?',
-  },
-  {
-    title: 'Find care',
-    prompt: 'Find a hospital near me',
   },
 ]
 

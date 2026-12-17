@@ -131,6 +131,12 @@ class FacilityRequest(BaseModel):
     longitude: Optional[float] = None
 
 
+class DoctorInfo(BaseModel):
+    name: str
+    specialty: Optional[str] = None
+    source_url: Optional[str] = None
+
+
 class FacilityItem(BaseModel):
     name: str
     rating: Optional[float] = None
@@ -140,6 +146,9 @@ class FacilityItem(BaseModel):
     source: str = "google_search"
     specialty: Optional[str] = None
     facility_type: Optional[str] = None
+    category: Optional[str] = None
+    recommended_specialist: Optional[str] = None
+    doctors: Optional[list[DoctorInfo]] = None
     latitude: Optional[float] = None
     longitude: Optional[float] = None
     distance_km: Optional[float] = None

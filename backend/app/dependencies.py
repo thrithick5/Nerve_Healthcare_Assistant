@@ -8,6 +8,7 @@ from app.services.ingestion_service import IngestionService
 from app.services.scraper import MedicalScraper
 from app.services.file_processor import FileProcessor
 from app.services.facility_finder_service import FacilityFinderService
+from app.services.web_search_service import WebSearchService
 
 
 @lru_cache
@@ -64,3 +65,8 @@ def get_file_processor() -> FileProcessor:
 @lru_cache
 def get_facility_finder() -> FacilityFinderService:
     return FacilityFinderService()
+
+
+@lru_cache
+def get_web_search_service() -> WebSearchService:
+    return WebSearchService()

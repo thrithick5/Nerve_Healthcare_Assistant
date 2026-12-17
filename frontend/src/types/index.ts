@@ -53,6 +53,12 @@ export interface Source {
   source?: string
 }
 
+export interface DoctorInfo {
+  name: string
+  specialty?: string
+  source_url?: string
+}
+
 export interface Facility {
   name: string
   rating?: number
@@ -62,6 +68,9 @@ export interface Facility {
   source: string
   specialty?: string
   facility_type?: string
+  category?: 'hospital' | 'clinic' | 'pharmacy' | string
+  recommended_specialist?: string
+  doctors?: DoctorInfo[]
   latitude?: number
   longitude?: number
   distance_km?: number

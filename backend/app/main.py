@@ -5,6 +5,7 @@
 
 import logging
 import os
+import threading
 
 os.environ["ANONYMOUS_TELEMETRY"] = "False"
 os.environ["CHROMA_TELEMETRY_IMPL"] = ""
@@ -61,6 +62,36 @@ async def log_requests(request: Request, call_next):
     return response
 
 app.include_router(router, prefix="/api/v1")
+
+
+def _auto_ingest_knowledge_base_if_empty():
+    """Populate ChromaDB from bundled medical_knowledge/*.md in the background."""
+    if not (settings.MISTRAL_API_KEY or "").strip():
+        return
+    try:
+        from app.dependencies import get_ingestion_service
+        from app.services.retrieval_service import RetrievalService
+
+        ingestion_svc = get_ingestion_service()
+        stats = ingestion_svc.get_collection_stats()
+        if stats.get("total_chunks", 0) > 0:
+            return
+        for kb_dir in RetrievalService._find_kb_directories():
+            chunks = ingestion_svc.ingest_directory(kb_dir)
+            logger.info("Auto-ingested %d medical knowledge chunks from %s", chunks, kb_dir)
+            if chunks > 0:
+                break
+    except Exception as exc:  # noqa: BLE001 - never crash startup
+        logger.warning("Background KB auto-ingest skipped: %s", exc)
+
+
+@app.on_event("startup")
+def schedule_kb_auto_ingest():
+    threading.Thread(
+        target=_auto_ingest_knowledge_base_if_empty,
+        name="kb-auto-ingest",
+        daemon=True,
+    ).start()
 
 
 @app.exception_handler(SQLAlchemyError)

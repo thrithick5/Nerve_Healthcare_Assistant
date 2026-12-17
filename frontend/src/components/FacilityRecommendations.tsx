@@ -1,16 +1,31 @@
-import type { FacilityData } from '../types'
+import type { Facility, FacilityData } from '../types'
 import { FacilityCard } from './FacilityCard'
 
 interface FacilityRecommendationsProps {
   facilityData: FacilityData
 }
 
+function isPharmacyFacility(facility: Facility): boolean {
+  const category = facility.category?.toLowerCase() ?? ''
+  const type = facility.facility_type?.toLowerCase() ?? ''
+  return (
+    category === 'pharmacy' ||
+    type.includes('pharmacy') ||
+    type.includes('chemist') ||
+    type.includes('medical store')
+  )
+}
+
 export function FacilityRecommendations({ facilityData }: FacilityRecommendationsProps) {
   const { specialty, facilities, search_url } = facilityData
   if (!facilities || facilities.length === 0) return null
 
+  const hospitalsAndClinics = facilities.filter((f) => !isPharmacyFacility(f))
+  const pharmacies = facilities.filter((f) => isPharmacyFacility(f))
+  const showGroupedSections = hospitalsAndClinics.length > 0 && pharmacies.length > 0
+
   return (
-    <div className="mt-3 border border-gray-200 dark:border-[#383838] rounded-2xl overflow-hidden bg-gray-50 dark:bg-[#1a1a1a]">
+    <div className="mt-3 border border-border rounded-2xl overflow-hidden bg-surface-secondary/40">
       <div className="px-4 py-3 bg-gradient-to-r from-primary-500 to-primary-600 dark:from-primary-600 dark:to-primary-700">
         <div className="flex items-center gap-2">
           <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -22,11 +37,45 @@ export function FacilityRecommendations({ facilityData }: FacilityRecommendation
           </h3>
         </div>
       </div>
-      <div className="p-3 space-y-2">
-        {facilities.map((facility, index) => (
-          <FacilityCard key={index} facility={facility} index={index + 1} />
-        ))}
-      </div>
+
+      {showGroupedSections ? (
+        <div className="p-3 space-y-4">
+          <section>
+            <div className="flex items-center justify-between px-1 mb-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wide text-text-secondary">
+                Nearest Hospitals &amp; Specialists
+              </h4>
+              <span className="text-[11px] text-text-tertiary">{hospitalsAndClinics.length}</span>
+            </div>
+            <div className="space-y-2">
+              {hospitalsAndClinics.map((facility, index) => (
+                <FacilityCard key={`hosp-${facility.name}-${index}`} facility={facility} index={index + 1} />
+              ))}
+            </div>
+          </section>
+
+          <section className="pt-2 border-t border-border-subtle">
+            <div className="flex items-center justify-between px-1 mb-2">
+              <h4 className="text-xs font-semibold uppercase tracking-wide text-text-secondary">
+                Nearest Pharmacies
+              </h4>
+              <span className="text-[11px] text-text-tertiary">{pharmacies.length}</span>
+            </div>
+            <div className="space-y-2">
+              {pharmacies.map((facility, index) => (
+                <FacilityCard key={`pharm-${facility.name}-${index}`} facility={facility} index={index + 1} />
+              ))}
+            </div>
+          </section>
+        </div>
+      ) : (
+        <div className="p-3 space-y-2">
+          {facilities.map((facility, index) => (
+            <FacilityCard key={`${facility.name}-${index}`} facility={facility} index={index + 1} />
+          ))}
+        </div>
+      )}
+
       {search_url && (
         <div className="px-4 pb-3">
           <a

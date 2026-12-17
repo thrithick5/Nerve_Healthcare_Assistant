@@ -35,7 +35,9 @@ class Settings(BaseSettings):
 
     GOOGLE_CLIENT_ID: str = ""
 
-    ENABLE_WEB_SEARCH: bool = False
+    ENABLE_WEB_SEARCH: bool = True
+    WEB_SEARCH_MAX_RESULTS: int = 4
+    RAG_MIN_RELEVANCE: float = 0.45
     ENABLE_SCRAPER: bool = True
 
     HEALTH_DISCLAIMER: str = (

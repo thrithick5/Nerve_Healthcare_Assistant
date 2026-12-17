@@ -13,6 +13,24 @@ interface PendingFile {
   id: string
 }
 
+const LOCATION_TTL_MS = 5 * 60 * 1000
+
+// Keywords that signal the user wants nearby care, emergency help, doctors, or pharmacies
+const LOCATION_KEYWORDS = [
+  'pharmacy', 'pharmacies', 'medical store', 'medical shop', 'chemist', 'drugstore',
+  'hospital', 'hospitals', 'clinic', 'clinics', 'urgent care', 'emergency', 'ambulance',
+  'nearest', 'nearby', 'near me', 'around me', 'closest', 'close to me',
+  'in my area', 'near my location', 'find hospital', 'find clinic',
+  'find pharmacy', 'find doctor', 'find a hospital', 'find a clinic',
+  'find a pharmacy', 'find a doctor', 'which doctor', 'where to go',
+  'doctor near', 'nearest doctor', 'nearby doctor',
+]
+
+function needsLocation(text: string): boolean {
+  const lower = text.toLowerCase()
+  return LOCATION_KEYWORDS.some((kw) => lower.includes(kw))
+}
+
 export function ChatPage() {
   const { user, logout } = useAuth()
   const { theme, setTheme, resolvedTheme } = useTheme()
@@ -23,6 +41,7 @@ export function ChatPage() {
   const [sidebarOpen, setSidebarOpen] = useState(true)
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([])
   const lastMessageRef = useRef('')
+  const cachedLocationRef = useRef<{ latitude: number; longitude: number; timestamp: number } | null>(null)
 
   useEffect(() => {
     loadConversations()
@@ -89,32 +108,30 @@ export function ChatPage() {
     })
   }, [])
 
-  // Keywords that signal the user wants nearby facility search
-  const LOCATION_KEYWORDS = [
-    'near me', 'nearby', 'around me', 'closest', 'nearest', 'close to me',
-    'in my area', 'near my location', 'find hospital', 'find clinic',
-    'find pharmacy', 'find doctor', 'find a hospital', 'find a clinic',
-    'find a pharmacy', 'find a doctor',
-  ]
-
-  const needsLocation = (text: string): boolean => {
-    const lower = text.toLowerCase()
-    return LOCATION_KEYWORDS.some((kw) => lower.includes(kw))
-  }
-
-  const requestGeolocation = (): Promise<{ latitude: number; longitude: number } | null> => {
+  const requestGeolocation = useCallback((): Promise<{ latitude: number; longitude: number } | null> => {
+    const cached = cachedLocationRef.current
+    if (cached && Date.now() - cached.timestamp < LOCATION_TTL_MS) {
+      return Promise.resolve({ latitude: cached.latitude, longitude: cached.longitude })
+    }
     return new Promise((resolve) => {
       if (!navigator.geolocation) {
         resolve(null)
         return
       }
       navigator.geolocation.getCurrentPosition(
-        (pos) => resolve({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
+        (pos) => {
+          const coords = {
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+          }
+          cachedLocationRef.current = { ...coords, timestamp: Date.now() }
+          resolve(coords)
+        },
         () => resolve(null),
-        { timeout: 8000, maximumAge: 60000 },
+        { timeout: 8000, maximumAge: LOCATION_TTL_MS },
       )
     })
-  }
+  }, [])
 
   const handleSendMessage = useCallback(async (message: string) => {
     const filesToUpload = pendingFiles
@@ -197,7 +214,7 @@ export function ChatPage() {
     } finally {
       setIsLoading(false)
     }
-  }, [activeConversationId, pendingFiles])
+  }, [activeConversationId, pendingFiles, requestGeolocation])
 
   const handleRetry = useCallback(() => {
     const last = lastMessageRef.current
