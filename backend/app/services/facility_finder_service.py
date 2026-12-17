@@ -1222,6 +1222,10 @@ out center tags 50;
         # Strip doctor slug from URLs so a doctor's own surname (e.g. /dr-prakash-selvam)
         # cannot masquerade as the hospital name (e.g. "S.K. Selvam Hospital").
         clean_url = re.sub(r"/dr-[a-z0-9-]+", "/", url_lower)
+        # Skip general encyclopedia/religious biographies that lack any healthcare signal
+        if any(dom in clean_url for dom in ("britannica.com", "wikipedia.org", "ramakrishna.org", "belurmath.org")):
+            if not any(hw in text_lower for hw in ("hospital", "clinic", "medical center", "medical centre")):
+                return False
         combined = f"{text_lower} {clean_url}"
         matched = 0
         for tok in distinctive_tokens:
@@ -1473,13 +1477,15 @@ out center tags 50;
 
     def _search_yahoo_items(self, query: str) -> list[tuple[str, str, str]]:
         items: list[tuple[str, str, str]] = []
-        try:
-            resp = self.client.get(
-                f"https://search.yahoo.com/search?p={quote_plus(query)}",
-                headers=WEB_SEARCH_HEADERS,
-                timeout=7,
-            )
-            if resp.status_code == 200:
+        for host in ("in.search.yahoo.com", "sg.search.yahoo.com", "search.yahoo.com"):
+            try:
+                resp = self.client.get(
+                    f"https://{host}/search?p={quote_plus(query)}",
+                    headers=WEB_SEARCH_HEADERS,
+                    timeout=7,
+                )
+                if resp.status_code != 200:
+                    continue
                 soup = BeautifulSoup(resp.text, "html.parser")
                 for algo in soup.select("div.algo")[:8]:
                     h3 = algo.select_one("h3")
@@ -1490,9 +1496,104 @@ out center tags 50;
                     href = self._decode_search_url(link.get("href", "") if link else "")
                     if title or snippet:
                         items.append((title, snippet, href))
-        except Exception:
-            pass
+                if items:
+                    break
+            except Exception:
+                continue
         return items
+
+    def _hexahealth_doctors_fallback(
+        self,
+        hospital_tokens: list[str],
+        specialist_title: str,
+        city_hint: str,
+        specialty_name: str,
+        max_doctors: int = 8,
+    ) -> list[dict]:
+        """Fallback hospital-doctor directory lookup via HexaHealth (datacenter-friendly)."""
+        if not city_hint or not hospital_tokens:
+            return []
+        city_slug = re.sub(r"[^a-z0-9]+", "-", city_hint.lower()).strip("-")
+        if not city_slug:
+            return []
+
+        try:
+            idx_resp = self.client.get(
+                f"https://www.hexahealth.com/{city_slug}/hospitals",
+                headers=WEB_SEARCH_HEADERS,
+                timeout=8,
+            )
+            if idx_resp.status_code != 200:
+                return []
+        except Exception:
+            return []
+
+        idx_soup = BeautifulSoup(idx_resp.text, "html.parser")
+        matched_hosp_url = ""
+        for a in idx_soup.find_all("a", href=True):
+            href = a.get("href", "")
+            if "/hospital/" not in href:
+                continue
+            full_href = href if href.startswith("http") else f"https://www.hexahealth.com{href}"
+            anchor_txt = a.get_text(" ", strip=True).lower()
+            if self._result_matches_hospital(anchor_txt, full_href.lower(), hospital_tokens):
+                matched_hosp_url = full_href.rstrip("/")
+                break
+
+        if not matched_hosp_url:
+            return []
+
+        spec_lower = (specialty_name or specialist_title).lower()
+        spec_stems = [
+            w[:5] for w in re.findall(r"[a-z]{4,}", f"{spec_lower} {specialist_title.lower()}")
+            if w not in {"physician", "surgeon", "specialist", "doctor"}
+        ]
+        if not spec_stems:
+            spec_stems = [spec_lower[:5]]
+
+        slug_candidates = [
+            re.sub(r"[^a-z0-9]+", "-", specialist_title.split("/")[0].strip().lower()).strip("-"),
+            spec_lower.rstrip("y") + "ist" if spec_lower.endswith("y") else spec_lower,
+        ]
+        pages_to_try = [f"{matched_hosp_url}/doctors-list/{sc}" for sc in dict.fromkeys(slug_candidates) if sc]
+        pages_to_try.append(f"{matched_hosp_url}/doctors-list")
+
+        doctors: list[dict] = []
+        seen_names: set[str] = set()
+        for page_url in pages_to_try:
+            try:
+                r = self.client.get(page_url, headers=WEB_SEARCH_HEADERS, timeout=8)
+                if r.status_code != 200:
+                    continue
+            except Exception:
+                continue
+
+            soup = BeautifulSoup(r.text, "html.parser")
+            for a in soup.find_all("a", href=True):
+                href = a.get("href", "").lower()
+                if "/doctor/" not in href:
+                    continue
+                if not any(stem in href for stem in spec_stems):
+                    continue
+                raw_txt = a.get_text(" ", strip=True).rstrip(":")
+                if not raw_txt:
+                    continue
+                for doc_name in self._extract_doctor_names(raw_txt, hospital_tokens):
+                    dedup_key = re.sub(r"[^a-z]", "", doc_name.lower())
+                    if dedup_key in seen_names:
+                        continue
+                    seen_names.add(dedup_key)
+                    doctors.append({
+                        "name": doc_name,
+                        "specialty": specialist_title,
+                        "source_url": page_url,
+                    })
+                    if len(doctors) >= max_doctors:
+                        return doctors
+            if doctors:
+                return doctors
+
+        return doctors
 
     def _search_bing_items(self, query: str) -> list[tuple[str, str, str]]:
         items: list[tuple[str, str, str]] = []
@@ -1624,6 +1725,15 @@ out center tags 50;
                     doctors.append(doc)
                     if len(doctors) >= max_doctors:
                         break
+
+        if not doctors and city_hint:
+            doctors = self._hexahealth_doctors_fallback(
+                hospital_tokens=hospital_tokens,
+                specialist_title=specialist_title,
+                city_hint=city_hint,
+                specialty_name=specialty_name or search_spec,
+                max_doctors=max_doctors,
+            )
 
         with self._cache_lock:
             self._doctor_cache[cache_key] = (time.time(), doctors)
