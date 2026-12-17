@@ -150,6 +150,53 @@ class TestDomainGuardrailAndExtraction(unittest.TestCase):
         finally:
             ff.close()
 
+    def test_radiology_chief_hod_and_query_variants(self):
+        ff = FacilityFinderService()
+        try:
+            rad_spec = ff.map_health_issue_to_specialty(
+                "Find me a radiology doctor in Ganga Hospital, Coimbatore."
+            )
+            self.assertEqual(rad_spec["specialty"], "radiology")
+            self.assertEqual(rad_spec["specialist_title"], "Radiologist")
+            self.assertEqual(
+                FacilityFinderService.extract_hospital_from_query(
+                    "Find me a radiology doctor in Ganga Hospital, Coimbatore."
+                ),
+                ("Ganga Hospital", "Coimbatore"),
+            )
+            self.assertEqual(
+                FacilityFinderService.extract_hospital_from_query(
+                    "Need an orthopedic doctor in Ganga Hospital"
+                ),
+                ("Ganga Hospital", ""),
+            )
+            self.assertTrue(
+                FacilityFinderService.is_chief_query(
+                    "Who is the chief neurology doctor in Ramakrishna Hospital, Coimbatore?"
+                )
+            )
+            self.assertTrue(
+                FacilityFinderService.is_chief_query(
+                    "Head of neuro department at Sri Ramakrishna Hospital"
+                )
+            )
+            self.assertFalse(
+                FacilityFinderService.is_chief_query("I have a severe headache")
+            )
+        finally:
+            ff.close()
+
+    def test_has_facility_intent_covers_specialist_and_hod_variants(self):
+        from app.api.routes import _has_facility_intent
+        for q in (
+            "Find me a radiology doctor in Ganga Hospital, Coimbatore.",
+            "Who is the chief neurology doctor in Ramakrishna Hospital, Coimbatore?",
+            "Head of neurology at Sri Ramakrishna Hospital",
+            "Chief cardiologist in Apollo Hospital",
+            "Need a radiologist near me",
+        ):
+            self.assertTrue(_has_facility_intent(q), f"Expected True for {q!r}")
+
     def test_local_kb_lexical_fallback_finds_diabetes(self):
         dummy_embedder = MagicMock()
         dummy_embedder.embed.side_effect = RuntimeError("embeddings offline")
@@ -353,6 +400,69 @@ class TestChatEndpointPipeline(unittest.TestCase):
         self.assertIsNotNone(data["facility_data"])
         categories = {f["category"] for f in data["facility_data"]["facilities"]}
         self.assertEqual(categories, {"hospital", "pharmacy"})
+
+    def test_chief_named_hospital_chat_surfaces_role_and_official_source(self):
+        fake_result = {
+            "specialty": "neurology",
+            "specialist_title": "Neurologist",
+            "recommended_specialist": "Neurologist",
+            "specific_hospital": "Ramakrishna Hospital",
+            "chief_requested": True,
+            "facility_types": ["Neurology Department"],
+            "search_url": "https://www.google.com/maps/search/Ramakrishna+Hospital+Coimbatore",
+            "latitude": 11.0207,
+            "longitude": 76.9724,
+            "resolved_location": True,
+            "facilities": [
+                {
+                    "name": "Ramakrishna Hospital",
+                    "category": "hospital",
+                    "facility_type": "Neurology Department",
+                    "recommended_specialist": "Neurologist",
+                    "doctors": [
+                        {
+                            "name": "Dr. K. Asokan",
+                            "specialty": "Neurologist",
+                            "role": "HOD & Chief Neurologist",
+                            "qualifications": "MD, DM (Neuro), FCCP",
+                            "source_url": "https://www.sriramakrishnahospital.com/doctors/best-neurologists-in-coimbatore/",
+                        },
+                        {
+                            "name": "Dr. N. Vedhanayagam",
+                            "specialty": "Neurologist",
+                            "role": "Consultant Neurologist",
+                            "qualifications": "MBBS, DNB",
+                            "source_url": "https://www.sriramakrishnahospital.com/doctors/best-neurologists-in-coimbatore/",
+                        },
+                    ],
+                    "address": "100 Feet Road, Siddhapudur, Coimbatore, 641044",
+                    "distance_km": 131.9,
+                    "maps_url": "https://www.google.com/maps/dir/?api=1&destination=Ramakrishna+Hospital",
+                    "source": "openstreetmap",
+                }
+            ],
+        }
+        with patch.object(FacilityFinderService, "find_facilities", return_value=fake_result):
+            resp = self.client.post(
+                "/api/v1/chat",
+                json={
+                    "message": "Who is the chief neurology doctor in Ramakrishna Hospital, Coimbatore?",
+                    "latitude": 11.2237,
+                    "longitude": 78.1631,
+                },
+                headers=self.headers,
+            )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.json()
+        self.assertIn("HOD & Chief Neurologist", data["reply"])
+        self.assertIn("Dr. K. Asokan", data["reply"])
+        self.assertTrue(data["facility_data"]["chief_requested"])
+        self.mock_web.search.assert_not_called()
+        urls = [s.get("url") for s in (data.get("sources") or [])]
+        self.assertIn(
+            "https://www.sriramakrishnahospital.com/doctors/best-neurologists-in-coimbatore/",
+            urls,
+        )
 
 
 if __name__ == "__main__":

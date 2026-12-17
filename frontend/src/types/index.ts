@@ -56,6 +56,8 @@ export interface Source {
 export interface DoctorInfo {
   name: string
   specialty?: string
+  role?: string
+  qualifications?: string
   source_url?: string
 }
 

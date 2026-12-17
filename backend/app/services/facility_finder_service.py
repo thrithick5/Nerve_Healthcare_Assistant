@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 import base64
+import html
 import math
 import re
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional
-from urllib.parse import parse_qs, quote_plus, unquote, urlparse
+from urllib.parse import parse_qs, quote_plus, unquote, urljoin, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -225,13 +226,165 @@ SPECIALTY_MAPPING: dict[str, dict[str, Any]] = {
         "specialist_title": "Urologist",
         "keywords": [
             "kidney", "kidney pain", "kidney stone", "urinary", "uti", "urine",
-            "bladder", "prostate", "urologist", "urology", "stone", "dialysis",
+            "bladder", "prostate", "urologist", "urology", "stone",
         ],
         "facility_types": ["Urology Hospital", "Kidney Hospital", "Urology Clinic"],
         "search_queries": [
             "urology hospital",
             "kidney specialist hospital",
             "urology clinic",
+        ],
+        "amenities": ["hospital", "clinic"],
+    },
+    "nephrology": {
+        "specialist_title": "Nephrologist",
+        "keywords": [
+            "nephrology", "nephrologist", "renal", "kidney failure",
+            "chronic kidney", "ckd", "dialysis", "nephrotic",
+            "glomerulonephritis",
+        ],
+        "facility_types": ["Nephrology Hospital", "Dialysis Center", "Kidney Care Center"],
+        "search_queries": [
+            "nephrology hospital",
+            "nephrologist near me",
+            "kidney dialysis hospital",
+        ],
+        "amenities": ["hospital", "clinic"],
+    },
+    "radiology": {
+        "specialist_title": "Radiologist",
+        "keywords": [
+            "radiology", "radiologist", "radiological", "imaging",
+            "interventional radiology", "ct scan", "mri", "ultrasound",
+            "sonography", "mammogram", "mammography", "dexa", "x-ray",
+            "xray", "pet scan",
+        ],
+        "facility_types": ["Radiology Department", "Imaging Center", "Diagnostic Center"],
+        "search_queries": [
+            "radiology hospital",
+            "radiology imaging center",
+            "radiologist near me",
+        ],
+        "amenities": ["hospital", "clinic"],
+    },
+    "endocrinology": {
+        "specialist_title": "Endocrinologist",
+        "keywords": [
+            "endocrinology", "endocrinologist", "endocrine", "thyroid",
+            "hypothyroid", "hyperthyroid", "hormone", "hormonal", "pituitary",
+            "adrenal", "goiter", "goitre", "parathyroid", "osteoporosis",
+        ],
+        "facility_types": ["Endocrinology Hospital", "Hormone & Thyroid Clinic", "Specialty Hospital"],
+        "search_queries": [
+            "endocrinology hospital",
+            "thyroid specialist",
+            "endocrinologist near me",
+        ],
+        "amenities": ["hospital", "clinic"],
+    },
+    "diabetology": {
+        "specialist_title": "Diabetologist",
+        "keywords": [
+            "diabetology", "diabetologist", "diabetes", "diabetic",
+            "blood sugar", "high sugar", "insulin", "hba1c", "glucose",
+        ],
+        "facility_types": ["Diabetes Care Center", "Diabetology Clinic", "Multi-Specialty Hospital"],
+        "search_queries": [
+            "diabetology hospital",
+            "diabetes specialist hospital",
+            "diabetologist near me",
+        ],
+        "amenities": ["hospital", "clinic"],
+    },
+    "neurosurgery": {
+        "specialist_title": "Neurosurgeon",
+        "keywords": [
+            "neurosurgery", "neurosurgeon", "neuro surgery", "brain surgery",
+            "spine surgery", "spinal surgery", "craniotomy", "brain tumor",
+            "brain tumour", "aneurysm", "hydrocephalus", "neurotrauma",
+        ],
+        "facility_types": ["Neurosurgery Hospital", "Brain & Spine Center", "Neurosciences Center"],
+        "search_queries": [
+            "neurosurgery hospital",
+            "neurosurgeon near me",
+            "brain and spine surgery center",
+        ],
+        "amenities": ["hospital", "clinic"],
+    },
+    "plastic_surgery": {
+        "specialist_title": "Plastic & Reconstructive Surgeon",
+        "keywords": [
+            "plastic surgery", "plastic surgeon", "plastic",
+            "reconstructive surgery", "reconstructive", "microsurgery",
+            "hand surgery", "cosmetic surgery", "burn reconstruction",
+            "cleft lip", "cleft palate", "skin graft", "rhinoplasty",
+        ],
+        "facility_types": ["Plastic & Reconstructive Surgery Center", "Multi-Specialty Hospital", "Surgical Center"],
+        "search_queries": [
+            "plastic surgery hospital",
+            "reconstructive surgeon",
+            "plastic surgeon near me",
+        ],
+        "amenities": ["hospital", "clinic"],
+    },
+    "vascular_surgery": {
+        "specialist_title": "Vascular Surgeon",
+        "keywords": [
+            "vascular surgery", "vascular surgeon", "vascular",
+            "varicose veins", "varicose", "dvt", "deep vein thrombosis",
+            "peripheral artery", "claudication",
+        ],
+        "facility_types": ["Vascular Surgery Center", "Multi-Specialty Hospital", "Vascular Clinic"],
+        "search_queries": [
+            "vascular surgery hospital",
+            "vascular surgeon near me",
+            "varicose veins specialist",
+        ],
+        "amenities": ["hospital", "clinic"],
+    },
+    "rheumatology": {
+        "specialist_title": "Rheumatologist",
+        "keywords": [
+            "rheumatology", "rheumatologist", "rheumatoid",
+            "rheumatoid arthritis", "lupus", "sle", "autoimmune", "gout",
+            "ankylosing spondylitis", "fibromyalgia", "vasculitis",
+        ],
+        "facility_types": ["Rheumatology Clinic", "Autoimmune & Arthritis Center", "Multi-Specialty Hospital"],
+        "search_queries": [
+            "rheumatology hospital",
+            "rheumatologist near me",
+            "arthritis specialist",
+        ],
+        "amenities": ["hospital", "clinic"],
+    },
+    "hematology": {
+        "specialist_title": "Hematologist",
+        "keywords": [
+            "hematology", "haematology", "hematologist", "haematologist",
+            "anemia", "anaemia", "leukemia", "leukaemia", "lymphoma",
+            "thalassemia", "thalassaemia", "hemophilia", "haemophilia",
+            "platelet", "blood disorder", "myeloma", "sickle cell",
+        ],
+        "facility_types": ["Hematology Department", "Blood Disorder Center", "Multi-Specialty Hospital"],
+        "search_queries": [
+            "hematology hospital",
+            "hematologist near me",
+            "blood disorder specialist",
+        ],
+        "amenities": ["hospital", "clinic"],
+    },
+    "anesthesiology": {
+        "specialist_title": "Anesthesiologist",
+        "keywords": [
+            "anesthesiology", "anaesthesiology", "anesthesiologist",
+            "anaesthesiologist", "anesthesia", "anaesthesia",
+            "pain management", "pain clinic", "epidural", "nerve block",
+        ],
+        "facility_types": ["Anesthesiology Department", "Pain Management Clinic", "Multi-Specialty Hospital"],
+        "search_queries": [
+            "anesthesiology hospital",
+            "pain management specialist",
+            "anesthesiologist near me",
         ],
         "amenities": ["hospital", "clinic"],
     },
@@ -269,12 +422,13 @@ SPECIALTY_MAPPING: dict[str, dict[str, Any]] = {
         "amenities": ["pharmacy"],
     },
     "diagnostic": {
-        "specialist_title": "Pathologist / Radiologist",
+        "specialist_title": "Pathologist / Diagnostic Specialist",
         "keywords": [
-            "lab test", "blood test", "x-ray", "xray", "mri", "ct scan",
-            "ultrasound", "diagnostic", "pathology", "checkup", "health check",
+            "lab test", "blood test", "diagnostic", "diagnostics",
+            "pathology", "pathologist", "checkup", "health check",
+            "health checkup",
         ],
-        "facility_types": ["Diagnostic Lab", "Pathology Lab", "Imaging Center"],
+        "facility_types": ["Diagnostic Lab", "Pathology Lab", "Health Checkup Center"],
         "search_queries": [
             "diagnostic lab near me",
             "pathology lab",
@@ -358,7 +512,8 @@ NON_LOCATION_WORDS = {
     "doctor", "doctors", "pain", "ache", "chest", "shoulder", "leg", "arm",
     "neck", "back", "knee", "head", "stomach", "abdomen", "belly", "throat",
     "ear", "eye", "eyes", "skin", "heart", "lung", "lungs", "morning",
-    "night", "evening", "afternoon", "today", "now", "general", "emergency",
+    "night", "evening", "afternoon", "today", "now", "please", "pls",
+    "urgently", "asap", "immediately", "general", "emergency",
     "danger", "trouble", "the", "a", "an", "this", "that", "rest", "sleep",
     "motion", "movement", "breathing", "walking", "sitting", "standing",
     "severe", "mild", "acute", "chronic", "left", "right", "upper", "lower",
@@ -367,6 +522,133 @@ NON_LOCATION_WORDS = {
     "some", "high", "low", "my area", "my location", "my place", "this area",
     "the area", "the hospital", "the clinic", "the chest", "the stomach",
 }
+
+AGGREGATOR_AND_SOCIAL_DOMAINS = (
+    "hexahealth.", "practo.", "justdial.", "lybrate.", "credihealth.",
+    "vaidam.", "wikipedia.", "britannica.", "google.", "facebook.",
+    "instagram.", "youtube.", "linkedin.", "twitter.", "x.com",
+    "yelp.", "webmd.", "healthgrades.", "medindia.", "sehat.",
+    "bdir.", "timesmed.", "skedoc.", "clinicspots.", "medifee.",
+    "mouthshut.", "ambitionbox.", "glassdoor.", "sulekha.", "indiamart.",
+    "crunchbase.", "zaubacorp.",
+)
+
+CHIEF_QUERY_RE = re.compile(
+    r"\b(?:"
+    r"chief|hod|h\.o\.d\.?|director|chairman|chairperson|"
+    r"lead\s+(?:doctor|specialist|surgeon|physician|consultant)|"
+    r"senior\s*most|most\s+senior|"
+    r"head\s+(?:of(?:\s+the)?\s+\w+|doctor|doctors|specialist|specialists|"
+    r"surgeon|surgeons|physician|physicians|consultant|consultants|"
+    r"[a-z]+(?:ologist|logist|iatrist|ician|ist|surgeon))"
+    r")\b",
+    re.IGNORECASE,
+)
+
+DEGREE_TOKEN_RE = re.compile(
+    r"\b(?:"
+    r"M\.?B\.?B\.?S\.?|M\.?D\.?|M\.?S\.?|D\.?M\.?|D\.?N\.?B\.?|M\.?Ch\.?|"
+    r"F\.?R\.?C\.?S\.?|M\.?R\.?C\.?P\.?|F\.?R\.?C\.?R\.?|D\.?M\.?R\.?D\.?|"
+    r"F\.?C\.?C\.?P\.?|F\.?A\.?C\.?C\.?|F\.?S\.?C\.?A\.?I\.?|M\.?N\.?A\.?M\.?S\.?|"
+    r"F\.?E\.?S\.?C\.?|F\.?I\.?C\.?C\.?|F\.?I\.?J\.?R\.?|F\.?A\.?C\.?P\.?|"
+    r"F\.?A\.?M\.?S\.?|Ph\.?D\.?|B\.?D\.?S\.?|M\.?D\.?S\.?|D\.?A\.?|"
+    r"D\.?C\.?H\.?|D\.?G\.?O\.?|D\.?L\.?O\.?|D\.?O\.?|D\.?P\.?M\.?|"
+    r"D\.?T\.?C\.?D\.?|D\.?D\.?V\.?L\.?|D\.?Ortho|F\.?I\.?C\.?S\.?|"
+    r"F\.?I\.?A\.?G\.?E\.?S\.?|F\.?M\.?A\.?S\.?|F\.?I\.?M\.?S\.?A\.?|"
+    r"F\.?E\.?B\.?S\.?|M\.?R\.?C\.?O\.?G\.?|F\.?R\.?C\.?O\.?G\.?|"
+    r"B\.?A\.?M\.?S\.?|B\.?H\.?M\.?S\.?|B\.?P\.?T\.?|M\.?P\.?T\.?"
+    r")\b",
+    re.IGNORECASE,
+)
+
+ROLE_PHRASE_RE = re.compile(
+    r"\b(?:"
+    r"HOD|H\.O\.D\.?|Chief|Head(?:\s+of(?:\s+the)?\s+(?:Department|Dept\.?|Unit|Division))?|"
+    r"Chairman|Chairperson|Director|Dean|Professor|Prof\.?|"
+    r"Senior\s+Consultant|Principal\s+Consultant|Associate\s+Consultant|"
+    r"Junior\s+Consultant|Visiting\s+Consultant|Consultant|"
+    r"Senior\s+Registrar|Registrar|Senior\s+Resident|Resident|Fellow|Medical\s+Officer"
+    r")\b",
+    re.IGNORECASE,
+)
+
+CARD_CTA_NOISE_RE = re.compile(
+    r"^(?:consult\s+now|view\s+profile|book\s+(?:an?\s+)?appointment|get\s+appointment|"
+    r"make\s+an?\s+appointment|appointment|know\s+more|read\s+more|view\s+more|"
+    r"call\s+now|book\s+now|more\s+info|details|schedule)$",
+    re.IGNORECASE,
+)
+
+_SPECIALTY_STEM_OVERRIDES: dict[str, tuple[str, ...]] = {
+    "orthopedics": ("orthop", "orthopaed", "ortho"),
+    "anesthesiology": ("anesthes", "anaesthes", "anesthe", "anaesthe"),
+    "gynecology": ("gynec", "gynaec", "obstet", "matern"),
+    "pediatrics": ("pediat", "paediat"),
+    "hematology": ("hemat", "haemat"),
+    "radiology": ("radiol",),
+    "neurology": ("neurol",),
+    "neurosurgery": ("neurosurg", "neuro-surg", "neuro_surg"),
+    "plastic_surgery": ("plastic",),
+    "vascular_surgery": ("vascular",),
+    "diabetology": ("diabet",),
+    "endocrinology": ("endocrin", "diabet"),
+    "oncology": ("oncol", "cancer"),
+    "ophthalmology": ("ophthalm", "eye"),
+    "dentistry": ("dent",),
+    "ent": ("ent", "otolaryng", "ear-nose-throat"),
+    "diagnostic": ("pathol", "diagnost"),
+    "general": ("general-medicine", "general_medicine", "internal-medicine"),
+}
+
+_DYNAMIC_DEPT_STOP_WORDS = {
+    "find", "me", "my", "need", "want", "looking", "for", "a", "an", "the",
+    "any", "some", "best", "top", "good", "great", "famous", "experienced",
+    "available", "nearest", "nearby", "closest", "chief", "hod", "head",
+    "lead", "senior", "most", "junior", "female", "male", "lady", "who",
+    "is", "are", "which", "please", "pls", "show", "give", "get",
+    "recommend", "suggest", "general", "family", "regular", "normal",
+    "local", "hospital", "clinic", "medical", "emergency", "urgent",
+    "in", "at", "of", "on", "to", "from", "with", "and", "or",
+}
+
+
+def is_chief_query(text: str) -> bool:
+    """Return True when the user asks for a Chief, HOD, Head, Director, or Chairman doctor."""
+    return bool(text and CHIEF_QUERY_RE.search(text))
+
+
+def _role_seniority_rank(role: Optional[str]) -> int:
+    """Lower rank means higher clinical seniority (Chairman/HOD/Chief/Head first)."""
+    if not role:
+        return 70
+    r = role.lower()
+    if re.search(r"\b(?:chairman|chairperson)\b", r):
+        return 0
+    if re.search(r"\b(?:hod|h\.o\.d\.?|chief|head\s+of|head\b(?!\s*(?:ache|injury|pain)))\b", r):
+        return 10
+    if re.search(r"\bdirector\b", r):
+        return 20
+    if re.search(r"\b(?:prof(?:essor)?)\b", r) and "assistant" not in r and "associate" not in r:
+        return 25
+    if re.search(r"\b(?:senior\s+consultant|principal\s+consultant|sr\.?\s+consultant)\b", r):
+        return 30
+    if re.search(r"\b(?:associate\s+consultant|junior\s+consultant|visiting\s+consultant)\b", r):
+        return 45
+    if re.search(r"\b(?:associate\s+professor|assistant\s+professor)\b", r):
+        return 45
+    if re.search(
+        r"\b(?:consultant|specialist|neurologist|cardiologist|"
+        r"radiologist|surgeon|physician)\b",
+        r,
+    ):
+        return 35
+    if re.search(r"\b(?:senior\s+registrar|senior\s+resident|sr\.?\s+registrar|sr\.?\s+resident)\b", r):
+        return 55
+    if re.search(r"\b(?:registrar|resident|medical\s+officer)\b", r):
+        return 58
+    if re.search(r"\bfellow\b", r):
+        return 60
+    return 65
 
 HOSPITAL_GENERIC_WORDS = {
     "hospital", "hospitals", "clinic", "clinics", "medical", "centre", "center",
@@ -460,8 +742,10 @@ def extract_hospital_from_query(text: str) -> tuple[str, str]:
         return "", ""
 
     non_name_tokens = (
-        r"(?:in|at|from|of|near|to|for|with|and|or|find|me|a|an|the|any|"
-        r"doctor|doctors|specialist|specialists|available|nearest|nearby|closest)"
+        r"(?:in|at|from|of|near|to|for|with|and|or|find|me|need|want|looking|"
+        r"a|an|the|any|best|top|good|chief|hod|head|lead|doctor|doctors|"
+        r"specialist|specialists|surgeon|surgeons|physician|physicians|"
+        r"consultant|consultants|available|nearest|nearby|closest)"
     )
     hosp_word = rf"(?!{non_name_tokens}\b)[A-Za-z][A-Za-z0-9.&'\-]*"
     hosp_group = rf"(\b{hosp_word}(?:\s+{hosp_word}){{0,4}}\s+{_HOSPITAL_SUFFIX_RE})"
@@ -477,19 +761,28 @@ def extract_hospital_from_query(text: str) -> tuple[str, str]:
         re.IGNORECASE,
     )
 
+    strip_prefix_words = {
+        "find", "me", "need", "want", "looking", "doctor", "doctors",
+        "specialist", "specialists", "surgeon", "surgeons", "physician",
+        "physicians", "consultant", "consultants", "chief", "hod", "head",
+        "lead", "best", "top", "good", "in", "at", "from", "of", "near", "to",
+        "for", "a", "an", "the", "any", "available", "neurology", "cardiology",
+        "orthopedic", "orthopaedic", "dermatology", "pediatric", "gynecology",
+        "ent", "urology", "gastroenterology", "oncology", "dental", "eye",
+        "radiology", "radiologist", "nephrology", "nephrologist",
+        "endocrinology", "endocrinologist", "diabetology", "diabetologist",
+        "neurosurgery", "neurosurgeon", "plastic", "vascular", "rheumatology",
+        "rheumatologist", "hematology", "haematology", "hematologist",
+        "anesthesiology", "anaesthesiology", "anesthesiologist",
+    }
+
     candidates = list(prep_pattern.finditer(text)) or list(bare_pattern.finditer(text))
     for match in candidates:
         raw_hosp = re.sub(r"\s+", " ", match.group(1)).strip(" .,?!;:")
         raw_city = re.sub(r"\s+", " ", (match.group(2) or "")).strip(" .,?!;:")
 
         words = raw_hosp.split()
-        while words and words[0].lower().strip(".,") in {
-            "find", "me", "doctor", "doctors", "specialist", "specialists",
-            "in", "at", "from", "of", "near", "to", "for", "a", "an", "the",
-            "any", "available", "neurology", "cardiology", "orthopedic",
-            "orthopaedic", "dermatology", "pediatric", "gynecology", "ent",
-            "urology", "gastroenterology", "oncology", "dental", "eye",
-        }:
+        while words and words[0].lower().strip(".,") in strip_prefix_words:
             words.pop(0)
         if len(words) < 2:
             continue
@@ -591,14 +884,100 @@ class FacilityFinderService:
         return extract_hospital_from_query(text)
 
     @staticmethod
+    def is_chief_query(text: str) -> bool:
+        return is_chief_query(text)
+
+    @staticmethod
     def _keyword_matches(keyword: str, text_lower: str) -> bool:
         pattern = rf"(?<![a-z]){re.escape(keyword)}(?![a-z])"
         return bool(re.search(pattern, text_lower))
+
+    @staticmethod
+    def _extract_dynamic_department(health_issue: str) -> Optional[dict]:
+        """Extract an unknown department/specialist phrase like '<word> doctor' or '<word> specialist'."""
+        if not health_issue or not health_issue.strip():
+            return None
+        hosp_name, hosp_city = extract_hospital_from_query(health_issue)
+        cleaned = health_issue
+        if hosp_name:
+            cleaned = re.sub(re.escape(hosp_name), " ", cleaned, flags=re.IGNORECASE)
+        if hosp_city:
+            cleaned = re.sub(re.escape(hosp_city), " ", cleaned, flags=re.IGNORECASE)
+
+        dept_phrase = ""
+        role_word = ""
+        m = re.search(
+            r"\b([a-z][a-z\s\-]{2,40}?)\s+"
+            r"(doctor|doctors|specialist|specialists|surgeon|surgeons|"
+            r"consultant|consultants|physician|physicians|department|dept)\b",
+            cleaned,
+            re.IGNORECASE,
+        )
+        if m:
+            raw_tokens = [
+                t.strip(".,?!;:-")
+                for t in re.split(r"\s+", m.group(1).strip())
+                if t.strip(".,?!;:-")
+            ]
+            while raw_tokens and raw_tokens[0].lower() in _DYNAMIC_DEPT_STOP_WORDS:
+                raw_tokens.pop(0)
+            kept = [t for t in raw_tokens[-2:] if t.lower() not in _DYNAMIC_DEPT_STOP_WORDS and len(t) >= 3]
+            if kept:
+                dept_phrase = " ".join(kept)
+                role_word = m.group(2).lower()
+
+        if not dept_phrase:
+            m_spec = re.search(
+                r"\b([a-z]{4,}(?:ologist|iatrist|therapist|etrician|iatrician))\b",
+                cleaned,
+                re.IGNORECASE,
+            )
+            if m_spec:
+                cand = m_spec.group(1).lower()
+                if cand not in {"psychologist", "pathologist", "radiologist", "cardiologist"}:
+                    dept_phrase = cand
+
+        if not dept_phrase:
+            return None
+
+        dept_lower = re.sub(r"\s+", " ", dept_phrase.lower()).strip()
+        dept_title = dept_lower.title()
+        if role_word in ("surgeon", "surgeons"):
+            specialist_title = f"{dept_title} Surgeon"
+        elif " " not in dept_lower and dept_lower.endswith("ology"):
+            specialist_title = f"{dept_lower[:-5].title()}ologist"
+        elif " " not in dept_lower and dept_lower.endswith("iatry"):
+            specialist_title = f"{dept_lower[:-5].title()}iatrist"
+        elif " " not in dept_lower and dept_lower.endswith("therapy"):
+            specialist_title = f"{dept_lower[:-7].title()}therapist"
+        elif " " not in dept_lower and dept_lower.endswith(("ologist", "iatrist", "therapist", "ician", "ist")):
+            specialist_title = dept_title
+        else:
+            specialist_title = f"{dept_title} Specialist"
+
+        specialty_slug = re.sub(r"[^a-z0-9]+", "_", dept_lower).strip("_") or "general"
+        return {
+            "specialty": specialty_slug,
+            "specialist_title": specialist_title,
+            "facility_types": [
+                f"{dept_title} Department",
+                f"{dept_title} Clinic",
+                "Multi-Specialty Hospital",
+            ],
+            "search_queries": [
+                f"{dept_lower} hospital",
+                f"{dept_lower} specialist",
+                f"{dept_lower} clinic",
+            ],
+            "amenities": ["hospital", "clinic"],
+            "keywords": [dept_lower, specialist_title.lower()],
+        }
 
     def map_health_issue_to_specialty(self, health_issue: str) -> dict:
         issue_lower = (health_issue or "").lower()
         best_match: Optional[str] = None
         best_score = 0.0
+        best_clinical_score = 0.0
 
         for specialty, config in SPECIALTY_MAPPING.items():
             matched_kws = [
@@ -621,10 +1000,27 @@ class FacilityFinderService:
             score = clinical_score + nav_score
             if specialty == "general" and clinical_score == 0:
                 score = nav_score * 0.5
+            elif (
+                specialty == "pharmacy"
+                and set(matched_kws) <= {"medicine", "medicines"}
+                and re.search(
+                    r"\b(?:doctor|doctors|specialist|specialists|physician|"
+                    r"physicians|consultant|consultants|department|dept)\b",
+                    issue_lower,
+                )
+            ):
+                score = 0.05
+                clinical_score = 0.0
 
             if score > best_score:
                 best_score = score
                 best_match = specialty
+                best_clinical_score = clinical_score
+
+        if best_match is None or best_clinical_score == 0:
+            dynamic = self._extract_dynamic_department(health_issue)
+            if dynamic is not None:
+                return dynamic
 
         if not best_match:
             best_match = "general"
@@ -821,6 +1217,9 @@ out center tags 50;
             ]
             address = ", ".join(p for p in address_parts if p)
             phone = tags.get("phone") or tags.get("contact:phone") or ""
+            website = self._normalize_website_url(
+                tags.get("website") or tags.get("contact:website") or tags.get("url") or ""
+            )
             facilities.append({
                 "name": name,
                 "latitude": float(el_lat),
@@ -832,6 +1231,7 @@ out center tags 50;
                 "emergency": tags.get("emergency", "") == "yes",
                 "amenity": amenity,
                 "healthcare_speciality": tags.get("healthcare:speciality", ""),
+                "website": website,
                 "osm_type": el.get("type", ""),
                 "osm_id": el.get("id"),
                 "distance_km": self._haversine_km(
@@ -971,6 +1371,9 @@ out center tags 50;
                             "emergency": ext.get("emergency", "") == "yes",
                             "amenity": item.get("type") or tag,
                             "healthcare_speciality": ext.get("healthcare:speciality", ""),
+                            "website": self._normalize_website_url(
+                                ext.get("website") or ext.get("contact:website") or ext.get("url") or ""
+                            ),
                             "osm_type": item.get("osm_type", ""),
                             "osm_id": item.get("osm_id"),
                             "distance_km": dist,
@@ -996,8 +1399,8 @@ out center tags 50;
         return deduped
 
     def _enrich_osm_tags(self, facility: dict) -> dict:
-        """Fetch OSM element tags when Photon returned a facility without phone/hours/emergency."""
-        if facility.get("phone") and facility.get("opening_hours"):
+        """Fetch OSM element tags when Photon/Nominatim returned incomplete metadata."""
+        if facility.get("phone") and facility.get("opening_hours") and facility.get("website"):
             return facility
         osm_type = facility.get("osm_type")
         osm_id = facility.get("osm_id")
@@ -1022,6 +1425,10 @@ out center tags 50;
                 facility["emergency"] = True
             if not facility.get("healthcare_speciality"):
                 facility["healthcare_speciality"] = tags.get("healthcare:speciality", "")
+            if not facility.get("website"):
+                facility["website"] = self._normalize_website_url(
+                    tags.get("website") or tags.get("contact:website") or tags.get("url") or ""
+                )
             if not facility.get("address"):
                 addr_parts = [
                     tags.get("addr:housenumber", ""),
@@ -1313,6 +1720,15 @@ out center tags 50;
                 else:
                     cleaned_parts.append(part.rstrip(",;:"))
 
+            # Drop a trailing single letter that is the start of a dotted degree (e.g. "M.B.B.S", "M.S")
+            if (
+                len(cleaned_parts) >= 2
+                and len(cleaned_parts[-1].strip(".")) == 1
+                and cleaned_parts[-1].strip(".").isalpha()
+                and re.match(r"^\.(?:[A-Za-z]\.?){1,4}\b", normalized[match.end():])
+            ):
+                cleaned_parts.pop()
+
             if not cleaned_parts:
                 continue
 
@@ -1355,25 +1771,638 @@ out center tags 50;
             )
         )
 
+    @staticmethod
+    def _is_non_official_domain(url_lower: str) -> bool:
+        host = urlparse(url_lower).netloc.lower() if "://" in url_lower else url_lower
+        target = host or url_lower
+        return any(dom in target for dom in AGGREGATOR_AND_SOCIAL_DOMAINS)
+
+    @classmethod
+    def _normalize_website_url(cls, raw_url: str) -> str:
+        url = (raw_url or "").strip()
+        if not url:
+            return ""
+        if not re.match(r"^https?://", url, re.IGNORECASE):
+            if "." in url and " " not in url:
+                url = f"https://{url}"
+            else:
+                return ""
+        if cls._is_non_official_domain(url.lower()):
+            return ""
+        return url
+
+    @staticmethod
+    def _specialty_search_stems(specialty_name: str, specialist_title: str) -> list[str]:
+        spec_key = (specialty_name or "").strip().lower()
+        stems: list[str] = list(_SPECIALTY_STEM_OVERRIDES.get(spec_key, ()))
+        ignored = {
+            "physician", "surgeon", "specialist", "doctor", "medicine",
+            "reconstructive", "diagnostic", "department", "dept", "general",
+            "lab", "care", "center", "centre", "surgery",
+        }
+        raw_words = re.findall(
+            r"[a-z]{3,}",
+            f"{spec_key.replace('_', ' ')} {specialist_title.lower()}",
+        )
+        for w in raw_words:
+            if w in ignored:
+                continue
+            if w not in stems:
+                stems.append(w)
+            if spec_key not in _SPECIALTY_STEM_OVERRIDES and len(w) >= 6:
+                prefix = w[:5]
+                if prefix not in stems:
+                    stems.append(prefix)
+        return stems
+
+    @staticmethod
+    def _stem_matches(stem: str, raw_text: str) -> bool:
+        if not stem or not raw_text:
+            return False
+        # Split CamelCase JS identifiers (e.g. NeuroSurgery -> neuro surgery)
+        expanded = re.sub(r"([a-z])([A-Z])", r"\1 \2", raw_text).lower()
+        if len(stem) <= 4:
+            return bool(re.search(rf"(?<![a-z]){re.escape(stem)}(?![a-z])", expanded))
+        return stem in expanded
+
+    @classmethod
+    def _format_api_doctor_name(
+        cls,
+        raw_name: str,
+        hospital_tokens: Optional[list[str]] = None,
+    ) -> tuple[str, Optional[str]]:
+        """Normalize API/JS doctor name to 'Dr. ...' or 'Prof. Dr. ...' and extract inline degrees."""
+        s = html.unescape(raw_name or "")
+        s = re.sub(r"\s+", " ", s).strip(" ,;:-")
+        if not s:
+            return "", None
+
+        has_prof = bool(re.match(r"^(?:\(\s*Prof\.?\s*\)|Prof\.?\b)\s*", s, re.IGNORECASE))
+        if has_prof:
+            s = re.sub(r"^(?:\(\s*Prof\.?\s*\)|Prof\.?\b)\s*", "", s, flags=re.IGNORECASE).strip()
+        s = re.sub(r"^(?:\(\s*Dr\.?\s*\)|Dr\.?\b)\s*", "", s, flags=re.IGNORECASE).strip(" .")
+        # Fix missing spaces after single-letter initials (e.g. P.Sudharani -> P. Sudharani)
+        s = re.sub(r"\b([A-Z])\.([A-Za-z])", r"\1. \2", s)
+        s = re.sub(r"\s+", " ", s).strip()
+
+        # Strip trailing degree tokens (e.g. "Dr C Sekar MD" -> name="Dr. C Sekar", qual="MD")
+        primary_degrees = {
+            "MBBS", "MD", "MS", "DM", "DNB", "MCH", "FRCS", "MRCP", "FRCR",
+            "DMRD", "FCCP", "FACC", "FSCAI", "MNAMS", "PHD", "BDS", "MDS",
+        }
+        tokens = s.split()
+        extracted_quals: list[str] = []
+        while len(tokens) >= 2:
+            tail = tokens[-1].strip(".,;:")
+            tail_upper = tail.upper().replace(".", "")
+            prev_has_comma = tokens[-2].endswith(",")
+            is_deg = tail_upper in primary_degrees or (
+                (prev_has_comma or bool(extracted_quals))
+                and tail_upper in DEGREE_AND_TITLE_ACRONYMS
+            )
+            if is_deg:
+                extracted_quals.insert(0, tail)
+                tokens.pop()
+                tokens[-1] = tokens[-1].rstrip(",")
+            else:
+                break
+
+        cleaned_parts: list[str] = []
+        for part in tokens:
+            part_clean = part.strip(".,;:-")
+            if not part_clean:
+                continue
+            if part_clean.lower() in DOCTOR_STOP_WORDS:
+                break
+            # Title-case ALL-CAPS full words (>=3 letters) while keeping initials ("BT", "K.") intact
+            if len(part_clean) >= 3 and part_clean.isupper():
+                cleaned_parts.append(part_clean.title())
+            else:
+                cleaned_parts.append(part.rstrip(",;:"))
+
+        if not cleaned_parts:
+            return "", None
+
+        alpha_words = [
+            p.strip(".") for p in cleaned_parts if len(p.strip(".")) >= 2 and p.strip(".").isalpha()
+        ]
+        if not any(len(w) >= 3 for w in alpha_words):
+            return "", None
+
+        candidate_body = " ".join(cleaned_parts).strip()
+        candidate_lower = candidate_body.lower().replace(".", "").strip()
+        if not candidate_lower or candidate_lower in DOCTOR_BLACKLIST:
+            return "", None
+
+        hosp_set = set(hospital_tokens or [])
+        word_lowers = [p.strip(".").lower() for p in cleaned_parts if len(p.strip(".")) >= 3]
+        if word_lowers and all(w in hosp_set or w in DOCTOR_BLACKLIST for w in word_lowers):
+            return "", None
+
+        prefix = "Prof. Dr. " if has_prof else "Dr. "
+        inline_qual = ", ".join(extracted_quals) if extracted_quals else None
+        return f"{prefix}{candidate_body}", inline_qual
+
+    @staticmethod
+    def _enrich_role_from_biography(role: str, biography: str) -> str:
+        clean_role = re.sub(r"<[^>]+>", " ", role or "")
+        clean_role = re.sub(r",(?=\S)", ", ", clean_role)
+        clean_role = re.sub(r"\s+", " ", clean_role).strip(" .,;:-")
+        if not biography:
+            return clean_role
+        bio_lower = re.sub(r"<[^>]+>", " ", biography).lower()
+        bio_lower = re.sub(r"\s+", " ", bio_lower)
+        role_lower = clean_role.lower()
+        if re.search(r"\b(?:hod|chief|head|chairman|chairperson|director)\b", role_lower):
+            return clean_role
+        if re.search(
+            r"\b(?:heads\s+the\s+department|head\s+of\s+(?:the\s+)?department|"
+            r"heading\s+the\s+department|in-?charge\s+of\s+the\s+department)\b",
+            bio_lower,
+        ):
+            return f"{clean_role} (Head of Department)" if clean_role else "Head of Department"
+        if re.search(r"\b(?:chief\s+of\s+(?:the\s+)?department|chief\s+of\s+service)\b", bio_lower):
+            return f"{clean_role} (Chief)" if clean_role else "Chief of Department"
+        return clean_role
+
+    @staticmethod
+    def _doctor_dedup_key(name: str) -> str:
+        stripped = re.sub(r"^(?:prof\.?\s*)?(?:dr\.?\s*)", "", (name or "").lower())
+        return re.sub(r"[^a-z]", "", stripped)
+
+    @classmethod
+    def _sort_and_dedup_doctors(cls, doctors: list[dict], max_doctors: int) -> list[dict]:
+        merged: list[dict] = []
+        by_key: dict[str, dict] = {}
+        for doc in doctors:
+            key = cls._doctor_dedup_key(doc.get("name", ""))
+            if not key:
+                continue
+            if key in by_key:
+                existing = by_key[key]
+                if not existing.get("role") and doc.get("role"):
+                    existing["role"] = doc["role"]
+                elif doc.get("role") and existing.get("role"):
+                    if _role_seniority_rank(doc["role"]) < _role_seniority_rank(existing["role"]):
+                        existing["role"] = doc["role"]
+                if not existing.get("qualifications") and doc.get("qualifications"):
+                    existing["qualifications"] = doc["qualifications"]
+                if not existing.get("_official_hospital_name") and doc.get("_official_hospital_name"):
+                    existing["_official_hospital_name"] = doc["_official_hospital_name"]
+                continue
+            entry = dict(doc)
+            by_key[key] = entry
+            merged.append(entry)
+
+        merged.sort(key=lambda d: _role_seniority_rank(d.get("role")))
+        return merged[:max_doctors]
+
+    @staticmethod
+    def _find_doctor_card_node(tag):
+        """Walk up from a matched doctor tag to its enclosing single-doctor card."""
+        card = tag
+        stop_parents = {"body", "html", "[document]", "section", "main", "table", "tbody", "ul", "ol"}
+        for _ in range(4):
+            parent = getattr(card, "parent", None)
+            if parent is None or getattr(parent, "name", None) in stop_parents:
+                break
+            p_text = parent.get_text(" ", strip=True)
+            dr_count = len(re.findall(r"\bdr\.?\s*[a-z]", p_text, re.IGNORECASE))
+            if len(p_text) > 450 or dr_count > 1:
+                break
+            card = parent
+            if parent.name in ("a", "article", "li", "tr"):
+                if len(p_text) > len(tag.get_text(" ", strip=True)) + 5:
+                    break
+        return card
+
+    @classmethod
+    def _extract_role_and_qualifications(
+        cls,
+        card_node,
+        doc_name: str,
+        inline_remainder: str = "",
+    ) -> tuple[Optional[str], Optional[str]]:
+        """Extract concise role and degree qualifications from an enclosing doctor card."""
+        raw_lines: list[str] = []
+        if card_node is not None:
+            raw_lines.extend(card_node.get_text("\n", strip=True).splitlines())
+        if inline_remainder:
+            raw_lines.append(inline_remainder)
+
+        name_words = [
+            w.strip(".,").lower()
+            for w in re.sub(r"^(?:prof\.?\s*)?(?:dr\.?\s*)", "", doc_name, flags=re.I).split()
+            if len(w.strip(".,")) >= 3
+        ]
+        last_name_word = name_words[-1] if name_words else ""
+
+        segments: list[str] = []
+        for line in raw_lines:
+            clean_line = re.sub(r"\s+", " ", line).strip(" ,;:-|•")
+            if not clean_line or CARD_CTA_NOISE_RE.match(clean_line):
+                continue
+            if "dr" in clean_line.lower() and last_name_word and last_name_word in clean_line.lower():
+                m_tail = re.search(rf"\b{re.escape(last_name_word)}\b[.,;:\s\-]*(.+)$", clean_line, re.I)
+                if not m_tail:
+                    continue
+                clean_line = m_tail.group(1).strip(" ,;:-|•")
+                if not clean_line or CARD_CTA_NOISE_RE.match(clean_line):
+                    continue
+            for part in re.split(r"\s+(?:\||-|–|—|·)\s+|;\s*", clean_line):
+                part_clean = part.strip(" ,;:-|•&/")
+                if part_clean and not CARD_CTA_NOISE_RE.match(part_clean):
+                    segments.append(part_clean)
+
+        role_val = ""
+        qual_val = ""
+        for seg in segments:
+            if len(seg) > 120:
+                continue
+            has_deg = bool(DEGREE_TOKEN_RE.search(seg))
+            has_role = bool(ROLE_PHRASE_RE.search(seg))
+            if has_deg and has_role:
+                m_role = ROLE_PHRASE_RE.search(seg)
+                if m_role and DEGREE_TOKEN_RE.search(seg[: m_role.start()]):
+                    q_part = seg[: m_role.start()].strip(" ,;:-|•")
+                    r_part = seg[m_role.start() :].strip(" ,;:-|•")
+                    if q_part and not qual_val:
+                        qual_val = q_part
+                    if r_part and not role_val:
+                        role_val = r_part
+                elif not role_val:
+                    role_val = seg
+            elif has_deg and not qual_val:
+                qual_val = seg
+            elif has_role and not role_val:
+                role_val = seg
+
+        return (role_val or None), (qual_val or None)
+
+    @staticmethod
+    def _is_spa_shell(html_text: str, soup: BeautifulSoup) -> Optional[str]:
+        """Detect a React/Vite SPA HTML shell and return its main module script src."""
+        if not html_text or len(html_text) >= 12000:
+            return None
+        has_mount = bool(soup.find(id=re.compile(r"^(?:root|app|__next)$", re.I)))
+        if not has_mount:
+            return None
+        module_scripts: list[str] = []
+        fallback_scripts: list[str] = []
+        for s in soup.find_all("script", src=True):
+            src = (s.get("src") or "").strip()
+            if not src:
+                continue
+            if (s.get("type") or "").lower() == "module":
+                module_scripts.append(src)
+            elif re.search(r"/(?:assets|static|js)/(?:index|main|app)[-.]", src, re.I):
+                fallback_scripts.append(src)
+        candidates = module_scripts or fallback_scripts
+        return candidates[0] if candidates else None
+
+    def _extract_doctors_from_api_json(
+        self,
+        data: Any,
+        hospital_tokens: list[str],
+        specialist_title: str,
+        specialty_name: str,
+        source_url: str,
+        official_name: str = "",
+    ) -> list[dict]:
+        """Extract doctors from a hospital API JSON payload."""
+        doc_lists: list[list[dict]] = []
+        stems = self._specialty_search_stems(specialty_name, specialist_title)
+
+        def _collect_lists(node: Any, depth: int = 0) -> None:
+            if depth > 3 or node is None:
+                return
+            if isinstance(node, list):
+                if node and all(isinstance(x, dict) for x in node[:3]):
+                    if any("name" in x or "doctor_name" in x or "full_name" in x for x in node[:3]):
+                        doc_lists.append(node)
+                        return
+                    # Directory shape: [{"name": "Orthopaedics", "doctors": [...]}, ...]
+                    for spec_entry in node:
+                        sub_name = str(spec_entry.get("name") or spec_entry.get("speciality") or "")
+                        sub_docs = spec_entry.get("doctors") or spec_entry.get("doctorlist")
+                        if isinstance(sub_docs, list) and any(
+                            self._stem_matches(st, sub_name) for st in stems
+                        ):
+                            doc_lists.append(sub_docs)
+                return
+            if isinstance(node, dict):
+                for key in (
+                    "doctorlist", "doctors", "doctor_list", "faculty",
+                    "specialists", "team", "staff", "members", "items",
+                    "data", "results", "specialities", "specialties",
+                ):
+                    if key in node:
+                        _collect_lists(node[key], depth + 1)
+
+        _collect_lists(data)
+        extracted: list[dict] = []
+        for lst in doc_lists:
+            for item in lst:
+                if not isinstance(item, dict):
+                    continue
+                if item.get("is_active") in (0, False, "0"):
+                    continue
+                raw_name = str(
+                    item.get("name")
+                    or item.get("doctor_name")
+                    or item.get("full_name")
+                    or ""
+                ).strip()
+                if not raw_name:
+                    continue
+                doc_name, inline_qual = self._format_api_doctor_name(raw_name, hospital_tokens)
+                if not doc_name:
+                    continue
+                raw_role = str(
+                    item.get("designation")
+                    or item.get("role")
+                    or item.get("position")
+                    or item.get("title")
+                    or ""
+                ).strip()
+                raw_bio = str(item.get("biography") or item.get("bio") or item.get("description") or "")
+                role = self._enrich_role_from_biography(raw_role, raw_bio)
+                raw_qual = str(
+                    item.get("qualification")
+                    or item.get("qualifications")
+                    or item.get("degree")
+                    or item.get("degrees")
+                    or ""
+                ).strip(" ,;")
+                qual = raw_qual or inline_qual
+                doc_entry: dict = {
+                    "name": doc_name,
+                    "specialty": specialist_title,
+                    "role": role or None,
+                    "qualifications": qual or None,
+                    "source_url": source_url,
+                }
+                if official_name:
+                    doc_entry["_official_hospital_name"] = official_name
+                extracted.append(doc_entry)
+        return extracted
+
+    def _extract_doctors_from_js_chunk(
+        self,
+        js_text: str,
+        hospital_tokens: list[str],
+        specialist_title: str,
+        source_url: str,
+        official_name: str = "",
+    ) -> list[dict]:
+        """Parse embedded JS object arrays like {name:..., qualification:..., designation:...}."""
+        if not js_text:
+            return []
+        extracted: list[dict] = []
+        obj_re = re.compile(
+            r"\{[^{}]{0,420}?\bname\s*:\s*(?:`[^`]*`|'[^']*'|\"[^\"]*\")[^{}]{0,420}?\}",
+            re.DOTALL,
+        )
+
+        def _extract_field(obj_str: str, keys: tuple[str, ...]) -> str:
+            key_pat = "|".join(keys)
+            m = re.search(
+                rf"(?:^|[,{{\s])(?:{key_pat})\s*:\s*(`[^`]*`|'[^']*'|\"[^\"]*\")",
+                obj_str,
+            )
+            if not m:
+                return ""
+            val = m.group(1)[1:-1]
+            if "${" in val:
+                return ""
+            return re.sub(r"\s+", " ", html.unescape(val)).strip(" ,;")
+
+        for m in obj_re.finditer(js_text):
+            obj_str = m.group(0)
+            if not re.search(
+                r"\b(?:qualification|qualifications|designation|role|degree|degrees)\s*:",
+                obj_str,
+            ):
+                continue
+            raw_name = _extract_field(obj_str, ("name", "doctor_name", "full_name"))
+            if not raw_name:
+                continue
+            doc_name, inline_qual = self._format_api_doctor_name(raw_name, hospital_tokens)
+            if not doc_name:
+                continue
+            raw_role = _extract_field(obj_str, ("designation", "role", "position"))
+            raw_qual = _extract_field(obj_str, ("qualification", "qualifications", "degree", "degrees"))
+            role = re.sub(r"\s+", " ", raw_role).strip(" .") if raw_role else None
+            qual = raw_qual or inline_qual
+            doc_entry: dict = {
+                "name": doc_name,
+                "specialty": specialist_title,
+                "role": role,
+                "qualifications": qual or None,
+                "source_url": source_url,
+            }
+            if official_name:
+                doc_entry["_official_hospital_name"] = official_name
+            extracted.append(doc_entry)
+        return extracted
+
+    def _crawl_spa_for_doctors(
+        self,
+        base_url: str,
+        main_js_src: str,
+        hospital_tokens: list[str],
+        specialist_title: str,
+        specialty_name: str,
+        official_name: str = "",
+        max_doctors: int = 10,
+    ) -> list[dict]:
+        """Crawl a React/Vite SPA's main bundle, specialty chunk, and JSON APIs for doctors."""
+        main_js_url = urljoin(base_url, main_js_src)
+        parsed_base = urlparse(base_url)
+        parsed_js = urlparse(main_js_url)
+        if parsed_js.netloc and parsed_base.netloc and parsed_js.netloc != parsed_base.netloc:
+            return []
+
+        try:
+            js_resp = self.client.get(main_js_url, headers=WEB_SEARCH_HEADERS, timeout=8)
+            if js_resp.status_code != 200 or not js_resp.text:
+                return []
+            main_js = js_resp.text
+        except Exception:
+            return []
+
+        stems = self._specialty_search_stems(specialty_name, specialist_title)
+        root_url = f"{parsed_base.scheme}://{parsed_base.netloc}/"
+
+        # Find a clean human-readable frontend route for source_url (e.g. /radiology)
+        clean_source_url = base_url
+        best_route_score = -1
+        for m_rt in re.finditer(
+            r"(?:to|path|link)\s*:\s*[`'\"](/[a-zA-Z0-9_/-]{2,60})[`'\"]",
+            main_js,
+        ):
+            route_path = m_rt.group(1)
+            if any(self._stem_matches(st, route_path) for st in stems):
+                score = 10 - route_path.count("/") * 2
+                if any(
+                    bad in route_path.lower()
+                    for bad in ("fellowship", "award", "report", "news", "research", "pdf")
+                ):
+                    score -= 8
+                if score > best_route_score:
+                    best_route_score = score
+                    clean_source_url = urljoin(root_url, route_path)
+
+        # Locate lazy JS chunks in the main bundle
+        chunk_refs = list(dict.fromkeys(re.findall(r"[A-Za-z0-9_./-]+\.js", main_js)))
+        main_js_dir = main_js_url.rsplit("/", 1)[0] + "/"
+
+        def _resolve_chunk_url(ref: str) -> str:
+            if ref.startswith("./"):
+                return urljoin(main_js_dir, ref)
+            if ref.startswith("/") or "/" in ref:
+                return urljoin(root_url, "/" + ref.lstrip("./"))
+            return urljoin(main_js_dir, ref)
+
+        scored_chunks: list[tuple[int, str]] = []
+        directory_chunks: list[str] = []
+        skip_chunk_words = ("react-", "vendor", "fa6-", "icon", "enquiry", "index-")
+        subpage_penalties = (
+            "fellowship", "research", "presentation", "book", "chapter",
+            "publication", "award", "news", "testimonial", "candidate",
+            "pdfview", "sidebar", "visitingprof",
+        )
+
+        for ref in chunk_refs:
+            fname = ref.rsplit("/", 1)[-1]
+            fname_lower = fname.lower()
+            if any(sw in fname_lower for sw in skip_chunk_words):
+                continue
+            base_part = re.sub(r"-[A-Za-z0-9_-]{6,}\.js$", "", fname)
+            if re.match(r"^doctors?$", base_part, re.I):
+                directory_chunks.append(_resolve_chunk_url(ref))
+            if not any(self._stem_matches(st, base_part) for st in stems):
+                continue
+            score = 10
+            if any(
+                re.sub(r"([a-z])([A-Z])", r"\1 \2", base_part).lower().startswith(st)
+                for st in stems
+            ):
+                score += 5
+            if any(pen in fname_lower for pen in subpage_penalties):
+                score -= 7
+            scored_chunks.append((score, _resolve_chunk_url(ref)))
+
+        scored_chunks.sort(key=lambda x: x[0], reverse=True)
+        seen_chunk_urls: set[str] = set()
+        chunk_urls_to_fetch: list[str] = []
+        for _, cu in scored_chunks:
+            if cu not in seen_chunk_urls:
+                seen_chunk_urls.add(cu)
+                chunk_urls_to_fetch.append(cu)
+            if len(chunk_urls_to_fetch) >= 2:
+                break
+
+        all_doctors: list[dict] = []
+
+        def _extract_from_chunk_url(chunk_url: str) -> list[dict]:
+            try:
+                cr = self.client.get(chunk_url, headers=WEB_SEARCH_HEADERS, timeout=7)
+                if cr.status_code != 200 or not cr.text:
+                    return []
+                chunk_txt = cr.text
+            except Exception:
+                return []
+
+            found: list[dict] = []
+            # 1) Discover API endpoints referenced inside the chunk
+            api_vars: dict[str, str] = {}
+            for vm in re.finditer(
+                r"\b([A-Za-z0-9_$]{1,20})\s*=\s*[`'\"]((?:https?://[^`'\"]*)?/(?:api|v\d+)[^`'\"]*)[`'\"]",
+                chunk_txt,
+            ):
+                api_vars[vm.group(1)] = vm.group(2)
+
+            api_paths: list[str] = []
+            for tm in re.finditer(r"\$\{([A-Za-z0-9_$]{1,20})\}(/[A-Za-z0-9_/-]+)", chunk_txt):
+                var_name, sub_path = tm.group(1), tm.group(2)
+                if var_name in api_vars:
+                    api_paths.append(api_vars[var_name].rstrip("/") + sub_path)
+            for lm in re.finditer(
+                r"[`'\"]((?:https?://[^`'\"]*)?/(?:api|v\d+)/[A-Za-z0-9_/-]+)[`'\"]",
+                chunk_txt,
+            ):
+                api_paths.append(lm.group(1))
+
+            seen_apis: set[str] = set()
+            for ap in api_paths:
+                full_api = urljoin(root_url, ap)
+                if full_api in seen_apis:
+                    continue
+                seen_apis.add(full_api)
+                try:
+                    ar = self.client.get(full_api, headers=WEB_SEARCH_HEADERS, timeout=6)
+                    if ar.status_code == 200 and "json" in ar.headers.get("content-type", "").lower():
+                        found.extend(
+                            self._extract_doctors_from_api_json(
+                                ar.json(),
+                                hospital_tokens,
+                                specialist_title,
+                                specialty_name,
+                                clean_source_url,
+                                official_name=official_name,
+                            )
+                        )
+                except Exception:
+                    continue
+                if len(seen_apis) >= 3:
+                    break
+
+            # 2) Also parse embedded JS object arrays in the chunk
+            found.extend(
+                self._extract_doctors_from_js_chunk(
+                    chunk_txt,
+                    hospital_tokens,
+                    specialist_title,
+                    clean_source_url,
+                    official_name=official_name,
+                )
+            )
+            return found
+
+        for cu in chunk_urls_to_fetch:
+            all_doctors.extend(_extract_from_chunk_url(cu))
+
+        if not all_doctors and directory_chunks:
+            for dcu in directory_chunks[:1]:
+                all_doctors.extend(_extract_from_chunk_url(dcu))
+
+        return self._sort_and_dedup_doctors(all_doctors, max_doctors=max_doctors)
+
     def _crawl_url_for_doctors(
         self,
         url: str,
         hospital_tokens: list[str],
         specialist_title: str,
         specialty_name: str,
-        max_doctors: int = 8,
+        max_doctors: int = 10,
+        html_response_text: Optional[str] = None,
     ) -> list[dict]:
         """Fetch an official hospital/department or directory page and extract verified doctors."""
         if not url or not url.startswith("http"):
             return []
-        try:
-            resp = self.client.get(url, headers=WEB_SEARCH_HEADERS, timeout=6)
-            if resp.status_code != 200 or "html" not in resp.headers.get("content-type", "").lower():
+        html_text = html_response_text
+        if html_text is None:
+            try:
+                resp = self.client.get(url, headers=WEB_SEARCH_HEADERS, timeout=6)
+                if resp.status_code != 200 or "html" not in resp.headers.get("content-type", "").lower():
+                    return []
+                html_text = resp.text
+                url = str(resp.url)
+            except Exception:
                 return []
-        except Exception:
-            return []
 
-        soup = BeautifulSoup(resp.text, "html.parser")
+        soup = BeautifulSoup(html_text, "html.parser")
         raw_page_title = soup.title.get_text(" ", strip=True) if soup.title else ""
         page_title = raw_page_title.lower()
         if not self._result_matches_hospital(page_title, url.lower(), hospital_tokens):
@@ -1382,10 +2411,6 @@ out center tags 50;
                 return []
 
         is_directory = self._is_directory_domain(url.lower())
-        spec_stem = (specialty_name or specialist_title.split("/")[0]).lower()[:5]
-        url_has_specialty = bool(
-            spec_stem and (spec_stem in url.lower() or spec_stem in page_title)
-        )
         official_name = ""
         if not is_directory and raw_page_title:
             for seg in re.split(r"\s*[|\-–—:]\s*", raw_page_title):
@@ -1396,46 +2421,66 @@ out center tags 50;
                     official_name = seg_clean
                     break
 
+        if not is_directory:
+            spa_js_src = self._is_spa_shell(html_text, soup)
+            if spa_js_src:
+                spa_docs = self._crawl_spa_for_doctors(
+                    url,
+                    spa_js_src,
+                    hospital_tokens,
+                    specialist_title,
+                    specialty_name,
+                    official_name=official_name,
+                    max_doctors=max_doctors,
+                )
+                if spa_docs:
+                    return spa_docs
+
+        stems = self._specialty_search_stems(specialty_name, specialist_title)
+        url_has_specialty = any(
+            self._stem_matches(st, url) or self._stem_matches(st, page_title)
+            for st in stems
+        )
+
         doctors: list[dict] = []
         seen_names: set[str] = set()
 
         def _collect_from_tags(tags, require_specialty_context: bool = False):
-            spec_words = {
-                w for w in re.findall(r"[a-z]{4,}", f"{specialty_name} {specialist_title}".lower())
-                if w not in {"physician", "surgeon", "specialist", "doctor"}
-            }
             for tag in tags:
                 txt = tag.get_text(" ", strip=True)
                 if not txt or len(txt) > 220 or "dr" not in txt.lower():
                     continue
-                if require_specialty_context and spec_words:
-                    card_node = tag.parent.parent if (tag.parent and tag.parent.parent) else tag.parent
-                    context_txt = (card_node.get_text(" ", strip=True) if card_node else txt).lower()
-                    if not any(sw in context_txt or sw[:5] in context_txt for sw in spec_words):
+                card_node = self._find_doctor_card_node(tag)
+                if require_specialty_context and stems:
+                    context_txt = card_node.get_text(" ", strip=True) if card_node else txt
+                    if not any(self._stem_matches(st, context_txt) for st in stems):
                         continue
                 for doc_name in self._extract_doctor_names(txt, hospital_tokens):
-                    dedup_key = re.sub(r"[^a-z]", "", doc_name.lower())
+                    dedup_key = self._doctor_dedup_key(doc_name)
                     if dedup_key in seen_names:
                         continue
                     seen_names.add(dedup_key)
+                    role, qual = self._extract_role_and_qualifications(card_node, doc_name)
                     doc_entry: dict = {
                         "name": doc_name,
                         "specialty": specialist_title,
+                        "role": role,
+                        "qualifications": qual,
                         "source_url": url,
                     }
                     if official_name:
                         doc_entry["_official_hospital_name"] = official_name
                     doctors.append(doc_entry)
-                    if len(doctors) >= max_doctors:
+                    if len(doctors) >= 40:
                         return
 
-        # Require specialty context on tags whenever the page itself is not specialty-scoped
+        # Extract all matching cards before seniority sorting so a Chief/HOD listed lower is not missed
         need_ctx = is_directory or not url_has_specialty
         _collect_from_tags(
             soup.find_all(["h1", "h2", "h3", "h4", "strong"]),
             require_specialty_context=not url_has_specialty,
         )
-        if len(doctors) < max_doctors:
+        if len(doctors) < 40:
             _collect_from_tags(
                 soup.find_all("a"),
                 require_specialty_context=need_ctx,
@@ -1443,7 +2488,390 @@ out center tags 50;
         if not is_directory and len(doctors) < 3:
             _collect_from_tags(soup.find_all(["li", "p"]), require_specialty_context=True)
 
-        return doctors
+        return self._sort_and_dedup_doctors(doctors, max_doctors=max_doctors)
+
+    def _crawl_official_website(
+        self,
+        official_urls: list[str],
+        home_url: str,
+        hospital_tokens: list[str],
+        specialist_title: str,
+        specialty_name: str,
+        max_doctors: int = 10,
+    ) -> list[dict]:
+        """Crawl verified official hospital URLs (direct specialty pages, homepage nav, or SPA)."""
+        all_doctors: list[dict] = []
+        visited: set[str] = set()
+        stems = self._specialty_search_stems(specialty_name, specialist_title)
+
+        for direct_url in official_urls[:2]:
+            if not urlparse(direct_url).path.strip("/"):
+                continue
+            norm = direct_url.rstrip("/")
+            if norm in visited:
+                continue
+            visited.add(norm)
+            found = self._crawl_url_for_doctors(
+                direct_url,
+                hospital_tokens,
+                specialist_title,
+                specialty_name,
+                max_doctors=max_doctors,
+            )
+            all_doctors.extend(found)
+            if all_doctors:
+                return self._sort_and_dedup_doctors(all_doctors, max_doctors=max_doctors)
+
+        if not home_url:
+            return []
+
+        try:
+            resp = self.client.get(home_url, headers=WEB_SEARCH_HEADERS, timeout=7)
+            if resp.status_code != 200 or "html" not in resp.headers.get("content-type", "").lower():
+                return []
+            final_home = str(resp.url)
+            home_html = resp.text
+        except Exception:
+            return []
+
+        home_soup = BeautifulSoup(home_html, "html.parser")
+        spa_js_src = self._is_spa_shell(home_html, home_soup)
+        if spa_js_src:
+            return self._crawl_url_for_doctors(
+                final_home,
+                hospital_tokens,
+                specialist_title,
+                specialty_name,
+                max_doctors=max_doctors,
+                html_response_text=home_html,
+            )
+
+        base_host = urlparse(final_home).netloc.lower().lstrip("www.")
+
+        def _discover_nav_links(soup_obj: BeautifulSoup, page_url: str) -> tuple[list[str], list[str]]:
+            spec_scored: list[tuple[int, str]] = []
+            doc_dir_links: list[str] = []
+            seen_hrefs: set[str] = set()
+            skip_path_words = (
+                "appointment", "contact", "privacy", "terms", "career",
+                "gallery", "video", "testimonial", "feedback", ".pdf",
+                ".jpg", ".png", ".webp",
+            )
+            for a in soup_obj.find_all("a", href=True):
+                href = (a.get("href") or "").strip()
+                if not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+                    continue
+                abs_url = urljoin(page_url, href)
+                parsed = urlparse(abs_url)
+                if parsed.scheme not in ("http", "https"):
+                    continue
+                link_host = parsed.netloc.lower().lstrip("www.")
+                if link_host != base_host:
+                    continue
+                clean_abs = abs_url.split("#", 1)[0]
+                if clean_abs in seen_hrefs or clean_abs.rstrip("/") == page_url.rstrip("/"):
+                    continue
+                seen_hrefs.add(clean_abs)
+
+                low_path = parsed.path.lower()
+                if any(sw in low_path for sw in skip_path_words):
+                    continue
+                anchor_txt = a.get_text(" ", strip=True)
+                has_spec = any(
+                    self._stem_matches(st, low_path) or self._stem_matches(st, anchor_txt)
+                    for st in stems
+                )
+                has_doc = bool(re.search(r"doctor|specialist|faculty|team", f"{low_path} {anchor_txt}", re.I))
+                if has_spec:
+                    score = 10 + (5 if has_doc else 0)
+                    if any(d in low_path for d in ("/department", "/majordepartment", "/minordepartment", "/doctors", "/specialit")):
+                        score += 3
+                    spec_scored.append((score, clean_abs))
+                elif has_doc and len(doc_dir_links) < 3:
+                    doc_dir_links.append(clean_abs)
+            spec_scored.sort(key=lambda x: x[0], reverse=True)
+            return [u for _, u in spec_scored], doc_dir_links
+
+        spec_links, doc_dir_links = _discover_nav_links(home_soup, final_home)
+        for sub_url in spec_links[:3]:
+            if sub_url.rstrip("/") in visited:
+                continue
+            visited.add(sub_url.rstrip("/"))
+            found_sub = self._crawl_url_for_doctors(
+                sub_url,
+                hospital_tokens,
+                specialist_title,
+                specialty_name,
+                max_doctors=max_doctors,
+            )
+            all_doctors.extend(found_sub)
+            if all_doctors:
+                break
+
+        if not all_doctors:
+            for d_url in doc_dir_links[:2]:
+                if d_url.rstrip("/") in visited:
+                    continue
+                visited.add(d_url.rstrip("/"))
+                try:
+                    dr = self.client.get(d_url, headers=WEB_SEARCH_HEADERS, timeout=6)
+                    if dr.status_code != 200 or "html" not in dr.headers.get("content-type", "").lower():
+                        continue
+                    d_soup = BeautifulSoup(dr.text, "html.parser")
+                    sub_spec_links, _ = _discover_nav_links(d_soup, str(dr.url))
+                    for su in sub_spec_links[:2]:
+                        if su.rstrip("/") in visited:
+                            continue
+                        visited.add(su.rstrip("/"))
+                        all_doctors.extend(
+                            self._crawl_url_for_doctors(
+                                su,
+                                hospital_tokens,
+                                specialist_title,
+                                specialty_name,
+                                max_doctors=max_doctors,
+                            )
+                        )
+                    if not all_doctors:
+                        all_doctors.extend(
+                            self._crawl_url_for_doctors(
+                                str(dr.url),
+                                hospital_tokens,
+                                specialist_title,
+                                specialty_name,
+                                max_doctors=max_doctors,
+                                html_response_text=dr.text,
+                            )
+                        )
+                except Exception:
+                    continue
+                if all_doctors:
+                    break
+
+        return self._sort_and_dedup_doctors(all_doctors, max_doctors=max_doctors)
+
+    def _generate_domain_candidates(
+        self,
+        hospital_name: str,
+        city_hint: str = "",
+        hospital_tokens: Optional[list[str]] = None,
+    ) -> list[str]:
+        """Generate likely official domain URLs from a hospital name without hardcoding."""
+        clean_hosp = self._clean_hospital_name_for_search(hospital_name)
+        city_words = {t for t in re.findall(r"[a-z0-9]+", (city_hint or "").lower()) if len(t) > 1}
+        raw_words = [
+            re.sub(r"[^a-z0-9]", "", w.lower())
+            for w in clean_hosp.split()
+        ]
+        raw_words = [w for w in raw_words if w and w not in city_words]
+        if not raw_words:
+            return []
+
+        non_conj = [w for w in raw_words if w not in {"and", "of", "the", "for", "in", "at"}]
+        compact = "".join(non_conj)
+        tokens = hospital_tokens or self._distinctive_hospital_tokens(clean_hosp, city_hint)
+        core = "".join(tokens)
+
+        bases: list[str] = []
+
+        def _add_base(b: str) -> None:
+            b = re.sub(r"[^a-z0-9]", "", b.lower())
+            if b and len(b) >= 4 and b not in bases:
+                bases.append(b)
+
+        _add_base(compact)
+        if compact.endswith("hospital"):
+            _add_base(compact + "s")
+        elif compact.endswith("hospitals"):
+            _add_base(compact[:-1])
+
+        if len(non_conj) >= 2 and non_conj[0] in {"sri", "shri", "st", "saint", "dr"}:
+            _add_base("".join(non_conj[1:]))
+
+        if core:
+            _add_base(f"{core}hospital")
+            _add_base(f"{core}hospitals")
+            if raw_words[0] not in {"sri", "shri"}:
+                _add_base(f"sri{core}hospital")
+            _add_base(f"{core}healthcare")
+            _add_base(core)
+
+        if len(non_conj) >= 3:
+            acronym = "".join(w[0] for w in non_conj if w)
+            if len(acronym) >= 3:
+                _add_base(f"{acronym}hospitals")
+                _add_base(f"{acronym}hospital")
+
+        urls: list[str] = []
+        for b in bases[:5]:
+            urls.append(f"https://www.{b}.com/")
+            urls.append(f"https://{b}.com/")
+        for b in bases[:2]:
+            urls.append(f"https://www.{b}.in/")
+            urls.append(f"https://www.{b}.org/")
+        return list(dict.fromkeys(urls))[:16]
+
+    def _probe_official_domain_candidates(
+        self,
+        hospital_name: str,
+        city_hint: str,
+        hospital_tokens: list[str],
+    ) -> str:
+        """Concurrently probe derived official domains and verify title/meta match."""
+        candidates = self._generate_domain_candidates(hospital_name, city_hint, hospital_tokens)
+        if not candidates:
+            return ""
+        city_lower = (city_hint or "").lower()
+        healthcare_markers = (
+            "hospital", "clinic", "medical", "health", "care",
+            "doctor", "centre", "center", "surgery", "specialit",
+        )
+
+        def _probe(url: str) -> Optional[tuple[int, str]]:
+            try:
+                resp = self.client.get(
+                    url,
+                    headers=WEB_SEARCH_HEADERS,
+                    follow_redirects=True,
+                    timeout=3.0,
+                )
+                if resp.status_code != 200 or "html" not in resp.headers.get("content-type", "").lower():
+                    return None
+                final_url = str(resp.url)
+                if self._is_non_official_domain(final_url.lower()):
+                    return None
+                soup = BeautifulSoup(resp.text[:15000], "html.parser")
+                title = soup.title.get_text(" ", strip=True) if soup.title else ""
+                meta_desc = ""
+                meta_tag = soup.find("meta", attrs={"name": re.compile(r"^description$", re.I)})
+                if meta_tag:
+                    meta_desc = str(meta_tag.get("content") or "")
+                head_text = f"{title} {meta_desc}".lower()
+                if not head_text.strip():
+                    head_text = soup.get_text(" ", strip=True)[:800].lower()
+                if not self._result_matches_hospital(head_text, final_url.lower(), hospital_tokens):
+                    return None
+                body_check = f"{head_text} {soup.get_text(' ', strip=True)[:800].lower()}"
+                if not any(hm in body_check for hm in healthcare_markers):
+                    return None
+                score = 10
+                if city_lower and city_lower in body_check:
+                    score += 5
+                if "www." in urlparse(final_url).netloc.lower():
+                    score += 2
+                if urlparse(final_url).netloc.lower().endswith(".com"):
+                    score += 1
+                return (score, final_url)
+            except Exception:
+                return None
+
+        best: Optional[tuple[int, str]] = None
+        pool = ThreadPoolExecutor(max_workers=min(8, len(candidates)))
+        try:
+            futures = [pool.submit(_probe, u) for u in candidates]
+            try:
+                for fut in as_completed(futures, timeout=4.0):
+                    try:
+                        res = fut.result()
+                    except Exception:
+                        continue
+                    if res and (best is None or res[0] > best[0]):
+                        best = res
+                        # Return immediately once a city-verified www .com match is found
+                        if res[0] >= 18:
+                            break
+            except Exception:
+                pass
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        return best[1] if best else ""
+
+    def _discover_hospital_website(
+        self,
+        hospital_name: str,
+        city_hint: str = "",
+        hospital_tokens: Optional[list[str]] = None,
+        website_hint: str = "",
+        search_items: Optional[list[tuple[str, str, str]]] = None,
+    ) -> tuple[str, list[str]]:
+        """Discover the hospital's official website via OSM extratags -> Yahoo -> Domain Probe."""
+        tokens = hospital_tokens or self._distinctive_hospital_tokens(hospital_name, city_hint)
+        candidate_urls: list[str] = []
+        home_url = ""
+
+        # 1) OSM extratags website
+        hint = self._normalize_website_url(website_hint)
+        if hint:
+            parsed = urlparse(hint)
+            home_url = f"{parsed.scheme}://{parsed.netloc}/"
+            if hint.rstrip("/") != home_url.rstrip("/"):
+                candidate_urls.append(hint)
+
+        # 2) Yahoo regional mirrors (filtering out directories/aggregators/social)
+        items = list(search_items or [])
+        if not items:
+            q = " ".join(p for p in (hospital_name, city_hint, "official website") if p)
+            items = self._search_yahoo_items(q)
+
+        scored_official: list[tuple[int, str]] = []
+        seen: set[str] = set()
+        for title, snippet, url in items:
+            if not url or url in seen:
+                continue
+            url_low = url.lower()
+            if self._is_non_official_domain(url_low):
+                continue
+            combined = f"{title} {snippet}".lower()
+            if not self._result_matches_hospital(combined, url_low, tokens):
+                continue
+            seen.add(url)
+            parsed = urlparse(url)
+            host = parsed.netloc.lower()
+            if not host:
+                continue
+            score = 0
+            if any(tok in host for tok in tokens):
+                score += 10
+            if host.startswith("www.") or host.count(".") == 1:
+                score += 3
+            if any(sub in host for sub in ("mail.", "portal.", "careers.", "blog.", "shop.")):
+                score -= 5
+            scored_official.append((score, url))
+
+        scored_official.sort(key=lambda x: x[0], reverse=True)
+        for score, u in scored_official:
+            if score < 5 and home_url:
+                continue
+            candidate_urls.append(u)
+            if not home_url and score >= 5:
+                parsed = urlparse(u)
+                home_url = f"{parsed.scheme}://{parsed.netloc}/"
+
+        # If initial search yielded no official domain, run one targeted Yahoo official-site query
+        if not home_url and search_items is not None:
+            q_site = " ".join(p for p in (hospital_name, city_hint, "official website") if p)
+            for title, snippet, url in self._search_yahoo_items(q_site):
+                if not url or self._is_non_official_domain(url.lower()):
+                    continue
+                if self._result_matches_hospital(f"{title} {snippet}".lower(), url.lower(), tokens):
+                    parsed = urlparse(url)
+                    host = parsed.netloc.lower()
+                    if any(tok in host for tok in tokens):
+                        home_url = f"{parsed.scheme}://{parsed.netloc}/"
+                        if url not in candidate_urls:
+                            candidate_urls.append(url)
+                        break
+
+        # 3) Domain probe fallback if search engines failed/rate-limited
+        if not home_url and tokens:
+            probed = self._probe_official_domain_candidates(hospital_name, city_hint, tokens)
+            if probed:
+                parsed = urlparse(probed)
+                home_url = f"{parsed.scheme}://{parsed.netloc}/"
+                if probed not in candidate_urls:
+                    candidate_urls.append(probed)
+
+        return home_url, list(dict.fromkeys(candidate_urls))
 
     def _parse_search_results_for_doctors(
         self,
@@ -1462,13 +2890,15 @@ out center tags 50;
             ):
                 continue
             for doc_name in self._extract_doctor_names(combined_text, hospital_tokens):
-                dedup_key = re.sub(r"[^a-z]", "", doc_name.lower())
+                dedup_key = self._doctor_dedup_key(doc_name)
                 if dedup_key in seen_names:
                     continue
                 seen_names.add(dedup_key)
                 doctors.append({
                     "name": doc_name,
                     "specialty": specialist_title,
+                    "role": None,
+                    "qualifications": None,
                     "source_url": url or None,
                 })
                 if len(doctors) >= max_doctors:
@@ -1482,6 +2912,7 @@ out center tags 50;
                 resp = self.client.get(
                     f"https://{host}/search?p={quote_plus(query)}",
                     headers=WEB_SEARCH_HEADERS,
+                    follow_redirects=True,
                     timeout=7,
                 )
                 if resp.status_code != 200:
@@ -1543,14 +2974,8 @@ out center tags 50;
         if not matched_hosp_url:
             return []
 
+        stems = self._specialty_search_stems(specialty_name, specialist_title)
         spec_lower = (specialty_name or specialist_title).lower()
-        spec_stems = [
-            w[:5] for w in re.findall(r"[a-z]{4,}", f"{spec_lower} {specialist_title.lower()}")
-            if w not in {"physician", "surgeon", "specialist", "doctor"}
-        ]
-        if not spec_stems:
-            spec_stems = [spec_lower[:5]]
-
         slug_candidates = [
             re.sub(r"[^a-z0-9]+", "-", specialist_title.split("/")[0].strip().lower()).strip("-"),
             spec_lower.rstrip("y") + "ist" if spec_lower.endswith("y") else spec_lower,
@@ -1573,27 +2998,31 @@ out center tags 50;
                 href = a.get("href", "").lower()
                 if "/doctor/" not in href:
                     continue
-                if not any(stem in href for stem in spec_stems):
+                if not any(self._stem_matches(stem, href) for stem in stems):
                     continue
                 raw_txt = a.get_text(" ", strip=True).rstrip(":")
                 if not raw_txt:
                     continue
+                card_node = self._find_doctor_card_node(a)
                 for doc_name in self._extract_doctor_names(raw_txt, hospital_tokens):
-                    dedup_key = re.sub(r"[^a-z]", "", doc_name.lower())
+                    dedup_key = self._doctor_dedup_key(doc_name)
                     if dedup_key in seen_names:
                         continue
                     seen_names.add(dedup_key)
+                    role, qual = self._extract_role_and_qualifications(card_node, doc_name)
                     doctors.append({
                         "name": doc_name,
                         "specialty": specialist_title,
+                        "role": role,
+                        "qualifications": qual,
                         "source_url": page_url,
                     })
-                    if len(doctors) >= max_doctors:
-                        return doctors
+                    if len(doctors) >= 40:
+                        return self._sort_and_dedup_doctors(doctors, max_doctors=max_doctors)
             if doctors:
-                return doctors
+                return self._sort_and_dedup_doctors(doctors, max_doctors=max_doctors)
 
-        return doctors
+        return []
 
     def _search_bing_items(self, query: str) -> list[tuple[str, str, str]]:
         items: list[tuple[str, str, str]] = []
@@ -1626,6 +3055,7 @@ out center tags 50;
         specialty_name: str = "",
         max_doctors: int = 3,
         allow_page_crawl: bool = False,
+        website_hint: str = "",
     ) -> list[dict]:
         clean_hosp = self._clean_hospital_name_for_search(hospital_name)
         hospital_tokens = self._distinctive_hospital_tokens(clean_hosp, city_hint)
@@ -1633,22 +3063,23 @@ out center tags 50;
             return []
 
         cache_key = (
-            f"{clean_hosp.lower()}|{specialist_title.lower()}|{city_hint.lower()}|"
-            f"{max_doctors}|{int(allow_page_crawl)}"
+            f"{clean_hosp.lower()}|{specialty_name.lower()}|{specialist_title.lower()}|"
+            f"{city_hint.lower()}|{max_doctors}|{int(allow_page_crawl)}|{website_hint.lower()}"
         )
         now = time.time()
         with self._cache_lock:
             if cache_key in self._doctor_cache:
                 cached_at, cached_docs = self._doctor_cache[cache_key]
-                if now - cached_at < 3600:
+                ttl = 3600 if cached_docs else 120
+                if now - cached_at < ttl:
                     return [dict(d) for d in cached_docs]
 
         search_spec = self._simplify_specialist_for_search(specialist_title)
+        spec_term = (specialty_name or search_spec).replace("_", " ")
         doctors: list[dict] = []
-        matched_urls: list[str] = []
 
         yahoo_terms = " ".join(
-            part for part in (clean_hosp, city_hint, specialty_name or search_spec, "doctors") if part
+            part for part in (clean_hosp, city_hint, spec_term, "doctors") if part
         )
         city_part = f" {city_hint}" if city_hint else ""
         bing_query = f'"{clean_hosp}" "{search_spec}" doctor "Dr."{city_part}'
@@ -1657,7 +3088,58 @@ out center tags 50;
             with ThreadPoolExecutor(max_workers=2) as pool:
                 f_yahoo = pool.submit(self._search_yahoo_items, yahoo_terms)
                 f_bing = pool.submit(self._search_bing_items, bing_query)
-                all_items = f_yahoo.result() + f_bing.result()
+                yahoo_items = f_yahoo.result()
+                bing_items = f_bing.result()
+            all_items = yahoo_items + bing_items
+
+            # 1) Discover official hospital website (OSM extratags -> Yahoo -> Domain probe fallback)
+            home_url, official_urls = self._discover_hospital_website(
+                hospital_name=clean_hosp,
+                city_hint=city_hint,
+                hospital_tokens=hospital_tokens,
+                website_hint=website_hint,
+                search_items=all_items,
+            )
+
+            # Prioritize specialty-matching official URLs first
+            stems = self._specialty_search_stems(specialty_name or search_spec, specialist_title)
+            official_urls.sort(
+                key=lambda u: 0 if any(self._stem_matches(st, u) for st in stems) else 1
+            )
+
+            # 2) Crawl ONLY official hospital website first (HTML + React/Vite SPA)
+            if official_urls or home_url:
+                doctors = self._crawl_official_website(
+                    official_urls=official_urls,
+                    home_url=home_url,
+                    hospital_tokens=hospital_tokens,
+                    specialist_title=specialist_title,
+                    specialty_name=specialty_name or search_spec,
+                    max_doctors=max_doctors,
+                )
+
+            # 3) Fall back to medical directories & snippets ONLY if official site had no doctors
+            if not doctors:
+                dir_urls: list[str] = []
+                seen_dir: set[str] = set()
+                for title, snippet, url in all_items:
+                    if not url or url in seen_dir or not self._is_directory_domain(url.lower()):
+                        continue
+                    if self._result_matches_hospital(f"{title} {snippet}".lower(), url.lower(), hospital_tokens):
+                        seen_dir.add(url)
+                        dir_urls.append(url)
+                for d_url in dir_urls[:2]:
+                    doctors.extend(
+                        self._crawl_url_for_doctors(
+                            d_url,
+                            hospital_tokens,
+                            specialist_title,
+                            specialty_name or search_spec,
+                            max_doctors=max_doctors,
+                        )
+                    )
+                    if doctors:
+                        break
         else:
             all_items = self._search_bing_items(bing_query)
             snippet_docs = self._parse_search_results_for_doctors(
@@ -1669,62 +3151,10 @@ out center tags 50;
                 )
                 all_items.extend(yahoo_items)
 
-        # Rank matching URLs so official hospital department pages precede directories
-        spec_stem = (specialty_name or search_spec).lower()[:5]
-        candidate_urls: list[tuple[int, str]] = []
-        seen_urls: set[str] = set()
-        for title, snippet, url in all_items:
-            if not url or url in seen_urls:
-                continue
-            combined = f"{title} {snippet}".lower()
-            if not self._result_matches_hospital(combined, url.lower(), hospital_tokens):
-                continue
-            seen_urls.add(url)
-            is_dir = self._is_directory_domain(url.lower())
-            has_spec = bool(spec_stem and (spec_stem in url.lower() or spec_stem in title.lower()))
-            priority = (0 if not is_dir else 2) + (0 if has_spec else 1)
-            candidate_urls.append((priority, url))
-        candidate_urls.sort(key=lambda x: x[0])
-        matched_urls = [u for _, u in candidate_urls[:2]]
-
-        if allow_page_crawl and matched_urls:
-            # Crawl the top-ranked URL first; if it is an official specialty page
-            # that already returns doctors, do not dilute with generic directory pages.
-            for u in matched_urls:
-                crawled = self._crawl_url_for_doctors(
-                    u,
-                    hospital_tokens,
-                    specialist_title,
-                    specialty_name or search_spec,
-                    max_doctors=max_doctors,
-                )
-                seen_doc_keys = {re.sub(r"[^a-z]", "", d["name"].lower()) for d in doctors}
-                for doc in crawled:
-                    k = re.sub(r"[^a-z]", "", doc["name"].lower())
-                    if k not in seen_doc_keys:
-                        seen_doc_keys.add(k)
-                        doctors.append(doc)
-                        if len(doctors) >= max_doctors:
-                            break
-                if doctors and not self._is_directory_domain(u.lower()) and (
-                    spec_stem and spec_stem in u.lower()
-                ):
-                    break
-                if len(doctors) >= max_doctors:
-                    break
-
-        if len(doctors) < max_doctors:
-            snippet_docs = self._parse_search_results_for_doctors(
+        if not doctors:
+            doctors = self._parse_search_results_for_doctors(
                 all_items, hospital_tokens, specialist_title, max_doctors=max_doctors
             )
-            seen_doc_keys = {re.sub(r"[^a-z]", "", d["name"].lower()) for d in doctors}
-            for doc in snippet_docs:
-                k = re.sub(r"[^a-z]", "", doc["name"].lower())
-                if k not in seen_doc_keys:
-                    seen_doc_keys.add(k)
-                    doctors.append(doc)
-                    if len(doctors) >= max_doctors:
-                        break
 
         if not doctors and city_hint:
             doctors = self._hexahealth_doctors_fallback(
@@ -1735,6 +3165,7 @@ out center tags 50;
                 max_doctors=max_doctors,
             )
 
+        doctors = self._sort_and_dedup_doctors(doctors, max_doctors=max_doctors)
         with self._cache_lock:
             self._doctor_cache[cache_key] = (time.time(), doctors)
         return [dict(d) for d in doctors]
@@ -1811,6 +3242,9 @@ out center tags 50;
             "phone": extra.get("phone") or extra.get("contact:phone") or "",
             "opening_hours": extra.get("opening_hours", ""),
             "emergency": extra.get("emergency", "") == "yes",
+            "website": self._normalize_website_url(
+                extra.get("website") or extra.get("contact:website") or extra.get("url") or ""
+            ),
             "amenity": best_item.get("type") or "hospital",
             "osm_type": best_item.get("osm_type", ""),
             "osm_id": best_item.get("osm_id"),
@@ -1830,6 +3264,7 @@ out center tags 50;
         specialty_info = self.map_health_issue_to_specialty(health_issue)
         specialist_title = specialty_info["specialist_title"]
         specialty_name = specialty_info["specialty"]
+        chief_requested = is_chief_query(health_issue)
 
         hospital = self._resolve_named_hospital(hospital_name, location, user_lat, user_lng)
         if hospital is not None:
@@ -1852,6 +3287,7 @@ out center tags 50;
                 "phone": "",
                 "opening_hours": "",
                 "emergency": False,
+                "website": "",
                 "amenity": "hospital",
                 "distance_km": None,
             }
@@ -1863,6 +3299,7 @@ out center tags 50;
             specialty_name=specialty_name,
             max_doctors=10,
             allow_page_crawl=True,
+            website_hint=hospital.get("website", ""),
         )
         # If OSM short name (e.g. "Ramakrishna Hospital") differed from user input or returned few docs,
         # retry with user's exact phrasing if different
@@ -1874,9 +3311,10 @@ out center tags 50;
                 specialty_name=specialty_name,
                 max_doctors=10,
                 allow_page_crawl=True,
+                website_hint=hospital.get("website", ""),
             )
 
-        spec_label = specialty_name.title()
+        spec_label = specialty_name.replace("_", " ").title()
         for doc in doctors:
             official = doc.pop("_official_hospital_name", "")
             if official and hospital["name"].lower() in official.lower() and len(official) <= 65:
@@ -1897,7 +3335,7 @@ out center tags 50;
         if include_ratings:
             facilities = [self._enrich_rating(hospital)]
 
-        return {
+        result = {
             "specialty": specialty_name,
             "specialist_title": specialist_title,
             "recommended_specialist": specialist_title,
@@ -1911,6 +3349,9 @@ out center tags 50;
             "longitude": lng,
             "resolved_location": resolved_loc,
         }
+        if chief_requested:
+            result["chief_requested"] = True
+        return result
 
     # ─── Main search ──────────────────────────────────────────────────────
     def find_facilities(
@@ -1942,6 +3383,7 @@ out center tags 50;
             )
 
         specialty_info = self.map_health_issue_to_specialty(health_issue)
+        chief_requested = is_chief_query(health_issue)
         has_explicit_location = bool(
             location and location.strip().lower() not in ("nearby", "near me", "around me", "closest")
         )
@@ -2020,11 +3462,16 @@ out center tags 50;
         # Parallel doctor lookup for the top hospitals/clinics (NEVER for pharmacies)
         if top_hospitals:
             specialist_title = specialty_info["specialist_title"]
+            spec_name = specialty_info["specialty"]
             with ThreadPoolExecutor(max_workers=len(top_hospitals)) as pool:
                 doctor_lists = list(
                     pool.map(
                         lambda h: self._lookup_doctors_for_hospital(
-                            h["name"], specialist_title, city_hint
+                            h["name"],
+                            specialist_title,
+                            city_hint,
+                            specialty_name=spec_name,
+                            website_hint=h.get("website", ""),
                         ),
                         top_hospitals,
                     )
@@ -2034,7 +3481,7 @@ out center tags 50;
                     doc.pop("_official_hospital_name", None)
                 amenity = h.get("amenity") or "hospital"
                 category = "clinic" if amenity in ("clinic", "dentist") else "hospital"
-                spec_label = specialty_info["specialty"].title()
+                spec_label = specialty_info["specialty"].replace("_", " ").title()
                 if h.get("emergency"):
                     ftype = f"24/7 Emergency / {spec_label} Hospital"
                 elif category == "clinic":
@@ -2069,7 +3516,7 @@ out center tags 50;
             with ThreadPoolExecutor(max_workers=min(6, len(combined))) as pool:
                 combined = list(pool.map(self._enrich_rating, combined))
 
-        return {
+        result = {
             "specialty": specialty_info["specialty"],
             "specialist_title": specialty_info["specialist_title"],
             "recommended_specialist": specialty_info["specialist_title"],
@@ -2082,6 +3529,9 @@ out center tags 50;
             "longitude": lng,
             "resolved_location": True,
         }
+        if chief_requested:
+            result["chief_requested"] = True
+        return result
 
     @staticmethod
     def _select_top_pharmacies(raw_pharmacies: list[dict], limit: int = 3) -> list[dict]:
@@ -2104,6 +3554,7 @@ out center tags 50;
         include_pharmacies: bool = True,
     ) -> dict:
         specialty_info = self.map_health_issue_to_specialty(health_issue)
+        chief_requested = is_chief_query(health_issue)
         primary_query = specialty_info["search_queries"][0]
         search_url = self.generate_maps_search_url(
             primary_query, location, latitude, longitude
@@ -2158,7 +3609,7 @@ out center tags 50;
                     "distance_km": None,
                 })
 
-        return {
+        result = {
             "specialty": specialty_info["specialty"],
             "specialist_title": specialty_info["specialist_title"],
             "recommended_specialist": specialty_info["specialist_title"],
@@ -2169,16 +3620,20 @@ out center tags 50;
             "longitude": longitude,
             "resolved_location": False,
         }
+        if chief_requested:
+            result["chief_requested"] = True
+        return result
 
     # ─── Markdown formatter ───────────────────────────────────────────────
     def format_facilities_as_markdown(self, result: dict) -> str:
         specialty_raw = result.get("specialty", "general")
-        specialty = specialty_raw.title()
+        specialty = specialty_raw.replace("_", " ").title()
         specialist_title = result.get("specialist_title") or result.get(
             "recommended_specialist"
         ) or SPECIALTY_MAPPING.get(specialty_raw, {}).get(
             "specialist_title", "General Physician"
         )
+        chief_requested = bool(result.get("chief_requested"))
         facilities = result.get("facilities", [])
         search_url = result.get("search_url", "")
 
@@ -2192,12 +3647,16 @@ out center tags 50;
         lines: list[str] = []
         specific_hospital = result.get("specific_hospital")
         if specific_hospital and hospitals:
-            lines.extend([
-                f"**{specialty} Doctors at {specific_hospital}**",
-                "",
-            ])
+            heading = (
+                f"**Chief / Head {specialty} Doctors at {specific_hospital}**"
+                if chief_requested
+                else f"**{specialty} Doctors at {specific_hospital}**"
+            )
+            lines.extend([heading, ""])
             for i, f in enumerate(hospitals, 1):
-                lines.extend(self._format_facility_entry(i, f, specialist_title))
+                lines.extend(
+                    self._format_facility_entry(i, f, specialist_title, chief_requested=chief_requested)
+                )
         elif hospitals:
             lines.extend([
                 f"**Recommended Specialist to Ask For:** {specialist_title} ({specialty})",
@@ -2206,7 +3665,9 @@ out center tags 50;
                 "",
             ])
             for i, f in enumerate(hospitals, 1):
-                lines.extend(self._format_facility_entry(i, f, specialist_title))
+                lines.extend(
+                    self._format_facility_entry(i, f, specialist_title, chief_requested=chief_requested)
+                )
 
         if pharmacies:
             lines.extend([
@@ -2229,8 +3690,20 @@ out center tags 50;
         return "\n".join(lines)
 
     @staticmethod
+    def _format_doctor_display(doc: dict) -> str:
+        name_part = f"[{doc['name']}]({doc['source_url']})" if doc.get("source_url") else doc["name"]
+        meta_parts = [p for p in (doc.get("role"), doc.get("qualifications")) if p]
+        if meta_parts:
+            return f"{name_part} ({' — '.join(meta_parts)})"
+        return name_part
+
+    @classmethod
     def _format_facility_entry(
-        index: int, facility: dict, default_specialist: Optional[str]
+        cls,
+        index: int,
+        facility: dict,
+        default_specialist: Optional[str],
+        chief_requested: bool = False,
     ) -> list[str]:
         name = facility.get("name", "Healthcare Facility")
         category = facility.get("category")
@@ -2268,13 +3741,29 @@ out center tags 50;
 
         if category != "pharmacy":
             if doctors:
-                doc_strs = [
-                    f"[{d['name']}]({d['source_url']})" if d.get("source_url") else d["name"]
-                    for d in doctors
-                ]
-                lines.append(
-                    f"   - **Doctors to Ask For ({rec_spec}):** {', '.join(doc_strs)}"
-                )
+                if chief_requested:
+                    chief_docs = [d for d in doctors if _role_seniority_rank(d.get("role")) <= 20]
+                    other_docs = [d for d in doctors if _role_seniority_rank(d.get("role")) > 20]
+                    if chief_docs:
+                        chief_strs = [f"**{cls._format_doctor_display(d)}**" for d in chief_docs]
+                        lines.append(
+                            f"   - **Chief / Head of Department ({rec_spec}):** {', '.join(chief_strs)}"
+                        )
+                        if other_docs:
+                            other_strs = [cls._format_doctor_display(d) for d in other_docs]
+                            lines.append(
+                                f"   - **Other {rec_spec} Specialists:** {', '.join(other_strs)}"
+                            )
+                    else:
+                        doc_strs = [cls._format_doctor_display(d) for d in doctors]
+                        lines.append(
+                            f"   - **Doctors to Ask For ({rec_spec}):** {', '.join(doc_strs)}"
+                        )
+                else:
+                    doc_strs = [cls._format_doctor_display(d) for d in doctors]
+                    lines.append(
+                        f"   - **Doctors to Ask For ({rec_spec}):** {', '.join(doc_strs)}"
+                    )
             elif rec_spec:
                 lines.append(
                     f"   - **Specialist Department to Request:** Ask for a **{rec_spec}** at reception"

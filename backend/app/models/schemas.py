@@ -134,6 +134,8 @@ class FacilityRequest(BaseModel):
 class DoctorInfo(BaseModel):
     name: str
     specialty: Optional[str] = None
+    role: Optional[str] = None
+    qualifications: Optional[str] = None
     source_url: Optional[str] = None
 
 

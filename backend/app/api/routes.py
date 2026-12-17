@@ -59,7 +59,12 @@ _FACILITY_TRIGGER_WORDS = (
     "near me", "around me", "closest", "doctor", "doctors", "pharmacy",
     "pharmacies", "medical store", "chemist", "find me", "emergency",
     "care center", "specialist", "where to go", "which doctor",
-    "ambulance", "urgent care",
+    "ambulance", "urgent care", "chief", "hod", "head of",
+    "cardiologist", "neurologist", "radiologist", "orthopedist",
+    "orthopedic", "dermatologist", "gynecologist", "pediatrician",
+    "oncologist", "urologist", "nephrologist", "gastroenterologist",
+    "pulmonologist", "psychiatrist", "endocrinologist", "neurosurgeon",
+    "surgeon",
 )
 
 
@@ -69,7 +74,10 @@ def _is_medication_query(text: str) -> bool:
 
 def _has_facility_intent(text: str) -> bool:
     lowered = (text or "").lower()
-    return any(w in lowered for w in _FACILITY_TRIGGER_WORDS)
+    if any(w in lowered for w in _FACILITY_TRIGGER_WORDS):
+        return True
+    hosp, _ = FacilityFinderService.extract_hospital_from_query(text or "")
+    return bool(hosp)
 
 router = APIRouter()
 
@@ -431,6 +439,7 @@ def _run_facility_lookup(
             "specialty": facility_result["specialty"],
             "recommended_specialist": facility_result.get("recommended_specialist"),
             "specific_hospital": facility_result.get("specific_hospital"),
+            "chief_requested": facility_result.get("chief_requested", False),
             "facility_types": facility_result["facility_types"],
             "search_url": facility_result["search_url"],
             "facilities": facility_result["facilities"],
@@ -544,30 +553,51 @@ async def chat(
         if file_chunks_total <= 50:
             system_prompt += "\n\nNOTE: The uploaded file OCR produced no readable text. The image could not be interpreted."
     else:
-        sources, context_sections = await run_in_threadpool(
-            _gather_medical_context,
-            request.message,
-            llm_service,
-            settings,
-            web_search_service,
-        )
-        if context_sections:
-            system_prompt += "\n\n" + "\n\n".join(context_sections)
-
         if _has_facility_intent(request.message):
             try:
                 facility_data, pre_facility_md = await run_in_threadpool(
                     _run_facility_lookup, request.message, "", req_lat, req_lng
                 )
-                if facility_data and pre_facility_md:
-                    system_prompt += (
-                        "\n\nVerified Facility & Doctor Lookup Context (ALREADY COMPLETED — DO NOT say 'Let me search' "
-                        "and DO NOT output a ```facility_finder``` JSON block; write a brief 1-2 sentence intro naming "
-                        "the exact verified hospital/doctors/pharmacies below and include the disclaimer):\n"
-                        + pre_facility_md
-                    )
             except Exception as e:
                 logger.error("pre-LLM facility lookup failed: %s", e, exc_info=True)
+
+        # Skip redundant web search for specific-hospital doctor lookups that already resolved;
+        # still gather medical context for symptom/condition + general care queries.
+        is_specific_hosp_lookup = bool(facility_data and facility_data.get("specific_hospital"))
+        if not is_specific_hosp_lookup:
+            sources, context_sections = await run_in_threadpool(
+                _gather_medical_context,
+                request.message,
+                llm_service,
+                settings,
+                web_search_service,
+            )
+            if context_sections:
+                system_prompt += "\n\n" + "\n\n".join(context_sections)
+
+        if facility_data and pre_facility_md:
+            # Surface official hospital doctor source links in sources list too
+            for fac in facility_data.get("facilities") or []:
+                for doc in fac.get("doctors") or []:
+                    src_url = doc.get("source_url")
+                    if src_url and not any(s.get("url") == src_url for s in sources):
+                        sources.append({
+                            "title": f"{fac.get('name', 'Hospital')} — {doc.get('specialty', 'Department')}",
+                            "url": src_url,
+                            "content": f"Verified doctor listing from official hospital/medical page ({doc.get('name', '')}).",
+                            "relevance_score": 0.98,
+                            "source": "hospital_website",
+                        })
+                        break
+            system_prompt += (
+                "\n\nVerified Facility & Doctor Lookup Context (ALREADY COMPLETED):\n"
+                "- Write ONLY a crisp 1-2 sentence direct answer naming the exact hospital and verified doctors "
+                "(highlighting the Chief/HOD doctor first if asked, including their role/qualifications when listed).\n"
+                "- Do NOT repeat the street address, distance, or Google Maps URLs in your intro sentences because the "
+                "structured directory block below already displays them.\n"
+                "- Do NOT say 'Let me search' and do NOT output a ```facility_finder``` JSON block.\n\n"
+                + pre_facility_md
+            )
 
     messages = [{"role": "system", "content": system_prompt}]
     messages.extend(history)
